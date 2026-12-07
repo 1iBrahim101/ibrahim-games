@@ -4,12 +4,17 @@
 <meta charset="utf-8">
 <script>/* iBrahim Games: اتصال الغرف عن طريق سيرفر الموقع  */
 (function(){
+ // عنوان السيرفر: لو الصفحة مرفوعة على نفس السيرفر نستخدمه، وإلا نستخدم هذا
+ const SERVER='https://ibrahim-games.onrender.com';
+ const base=(location.hostname===new URL(SERVER).hostname||location.hostname==='localhost'||location.hostname.startsWith('192.168.')||location.hostname.startsWith('10.'))?location.origin:SERVER;
+ const wsUrl=base.replace(/^http/,'ws')+'/ws';
+ const readyFns=[];window.__srv={base,ready:false,onReady(f){if(window.__srv.ready)f();else readyFns.push(f)}};
  const myId=Math.random().toString(36).slice(2,10)+Math.random().toString(36).slice(2,10);
  const rooms=new Map();let ws=null,ready=false,queue=[],readyWait=[];
  function send(m){const s=JSON.stringify(m);if(ws&&ws.readyState===1)ws.send(s);else queue.push(s)}
  function connect(){
-  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
-  ws.onopen=()=>{ready=true;ws.send(JSON.stringify({t:'hello',id:myId}));
+  ws=new WebSocket(wsUrl);
+  ws.onopen=()=>{ready=true;if(!window.__srv.ready){window.__srv.ready=true;for(const f of readyFns.splice(0))try{f()}catch(x){}}ws.send(JSON.stringify({t:'hello',id:myId}));
    for(const [name,st] of rooms)ws.send(JSON.stringify({t:'join',room:name,p:st.me}));
    for(const s of queue.splice(0))ws.send(s);for(const f of readyWait.splice(0))f()};
   ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(x){return}
@@ -59,6 +64,47 @@ body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Tajawal,syste
 </style>
 </head>
 <body>
+<style>
+#boot{position:fixed;inset:0;z-index:100;background:var(--bg);display:grid;place-items:center;padding:24px;transition:opacity .5s}
+#boot.out{opacity:0;pointer-events:none}
+#boot .bx{width:min(420px,100%);text-align:center}
+#boot .pad{width:96px;height:96px;margin:0 auto 14px;animation:bt-b 1.4s ease-in-out infinite}
+@keyframes bt-b{50%{transform:translateY(-10px) rotate(-4deg)}}
+#boot h1{font:400 clamp(40px,9vw,56px)/1 Lalezar,Tajawal,sans-serif;margin:0;direction:ltr;color:var(--ink)}
+#boot h1 b{color:var(--acc);font-weight:400}
+#boot .bar{height:12px;border-radius:99px;background:var(--line);overflow:hidden;margin:26px 0 12px}
+#boot .bar i{display:block;height:100%;width:2%;border-radius:99px;background:linear-gradient(90deg,var(--plum),var(--gold));transition:width .25s linear}
+#boot .msg{font-weight:800;font-size:17px;min-height:26px;margin:0}
+#boot .tip{color:var(--soft);font-size:15px;min-height:46px;margin:8px 0 0}
+#boot .skip{margin-top:16px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:10px 20px;font:800 15px Tajawal,sans-serif;cursor:pointer;min-height:44px}
+@media (prefers-reduced-motion:reduce){#boot .pad{animation:none}}
+</style>
+<div id="boot" role="status" aria-live="polite">
+ <div class="bx">
+  <svg class="pad" viewBox="0 0 40 40" aria-hidden="true"><rect x="2" y="8" width="36" height="24" rx="12" fill="#e9b949"/><rect x="9" y="17" width="10" height="4" rx="2" fill="#22252d"/><rect x="12" y="14" width="4" height="10" rx="2" fill="#22252d"/><circle cx="27" cy="17" r="2.6" fill="#e2725b"/><circle cx="31" cy="22" r="2.6" fill="#3a5a8c"/></svg>
+  <h1>iBrahim <b>Games</b></h1>
+  <div class="bar"><i id="boot-bar"></i></div>
+  <p class="msg" id="boot-msg">جاري تجهيز الألعاب…</p>
+  <p class="tip" id="boot-tip"></p>
+  <button class="skip" id="boot-skip" hidden>ادخل الحين</button>
+ </div>
+</div>
+<script>
+(function(){
+ const el=document.getElementById('boot'),bar=document.getElementById('boot-bar'),msg=document.getElementById('boot-msg'),tip=document.getElementById('boot-tip'),skip=document.getElementById('boot-skip');
+ const TIPS=['في المافيا: لا تتكلم كثير… ولا قليل!','في كذّبها: أحسن كذبة هي اللي تشبه الصدق.','في المندس: وصف عام أحسن من وصف يفضحك.','في الجاسوس: اسأل أسئلة ما تكشف المكان.','في خربشة: ارسم الشكل العام أول، والتفاصيل بعدين.','في حروف: أول ما تخلص اضغط ستوب!'];
+ const MSGS=[[0,'جاري تجهيز الألعاب…'],[6000,'نصحّي السيرفر…'],[20000,'شوي بس… السيرفر يقوم من النوم'],[40000,'قربنا نخلص…']];
+ const t0=Date.now();let done=false,ti=Math.floor(Math.random()*TIPS.length);tip.textContent=TIPS[ti];
+ function finish(){if(done)return;done=true;bar.style.width='100%';msg.textContent='جاهز!';setTimeout(()=>{el.classList.add('out');setTimeout(()=>el.remove(),550)},350)}
+ const iv=setInterval(()=>{if(done)return clearInterval(iv);const e=Date.now()-t0;bar.style.width=(Math.min(.97,1-Math.exp(-e/20000))*100)+'%';
+  for(const [at,m] of MSGS)if(e>=at)msg.textContent=m;if(e>60000)msg.textContent='السيرفر تأخر… تقدر تدخل وتلعب ألعاب الجهاز الواحد';},250);
+ setInterval(()=>{if(!done){ti=(ti+1)%TIPS.length;tip.textContent=TIPS[ti]}},5000);
+ setTimeout(()=>{skip.hidden=false},6000);skip.addEventListener('click',finish);
+ try{fetch(window.__srv.base+'/health',{cache:'no-store'}).catch(()=>{})}catch(e){}
+ if(window.__srv)window.__srv.onReady(()=>setTimeout(finish,Math.max(0,800-(Date.now()-t0))));
+})();
+</script>
+
 
 <style>
 .hub-bar{background:var(--card);color:var(--ink);position:relative;z-index:2;border-bottom:1px solid var(--line)}
