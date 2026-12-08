@@ -123,6 +123,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Tajawal,syste
 #boot .msg{font-weight:800;font-size:17px;min-height:26px;margin:0}
 #boot .tip{color:var(--soft);font-size:15px;min-height:46px;margin:8px 0 0}
 #boot .skip{margin-top:16px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:10px 20px;font:800 15px Tajawal,sans-serif;cursor:pointer;min-height:44px}
+#boot.gate{display:block;overflow-y:auto;padding:max(24px,7vh) 20px 30px}
+#boot.gate .bx{margin:0 auto}
+#boot.gate .pad{animation:none;width:72px;height:72px;margin-bottom:8px}
+#boot.gate .bar,#boot.gate .msg,#boot.gate .tip,#boot.gate .skip{display:none}
+#boot.gate h1{margin-bottom:6px}
 @media (prefers-reduced-motion:reduce){#boot .pad{animation:none}}
 </style>
 <div id="boot" role="status" aria-live="polite">
@@ -141,11 +146,15 @@ body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Tajawal,syste
  const TIPS=['في المافيا: لا تتكلم كثير… ولا قليل!','في كذّبها: أحسن كذبة هي اللي تشبه الصدق.','في المندس: وصف عام أحسن من وصف يفضحك.','في الجاسوس: اسأل أسئلة ما تكشف المكان.','في خربشة: ارسم الشكل العام أول، والتفاصيل بعدين.','في حروف: أول ما تخلص اضغط ستوب!'];
  const MSGS=[[0,'جاري تجهيز الألعاب…'],[6000,'نصحّي السيرفر…'],[20000,'شوي بس… السيرفر يقوم من النوم'],[40000,'قربنا نخلص…']];
  const t0=Date.now();let done=false,ti=Math.floor(Math.random()*TIPS.length);tip.textContent=TIPS[ti];
- function finish(){if(done)return;done=true;bar.style.width='100%';msg.textContent='جاهز!';setTimeout(()=>{el.classList.add('out');setTimeout(()=>el.remove(),550)},350)}
+ const go=()=>{el.classList.add('out');setTimeout(()=>el.remove(),550)};
+ // لو اللاعب ما سجّل دخول، تتحول شاشة التحميل نفسها لقائمة الدخول
+ function finish(force){if(done)return;done=true;bar.style.width='100%';msg.textContent='جاهز!';
+  const h=force===true?null:window.__agHold;if(!h)return setTimeout(go,350);
+  Promise.race([h,new Promise(r=>setTimeout(()=>r(false),4000))]).then(v=>{if(v&&window.__agBootGate)setTimeout(()=>window.__agBootGate(el,go,v),250);else setTimeout(go,350)},()=>setTimeout(go,350))}
  const iv=setInterval(()=>{if(done)return clearInterval(iv);const e=Date.now()-t0;bar.style.width=(Math.min(.97,1-Math.exp(-e/20000))*100)+'%';
   for(const [at,m] of MSGS)if(e>=at)msg.textContent=m;if(e>60000)msg.textContent='السيرفر تأخر… تقدر تدخل وتلعب ألعاب الجهاز الواحد';},250);
  setInterval(()=>{if(!done){ti=(ti+1)%TIPS.length;tip.textContent=TIPS[ti]}},5000);
- setTimeout(()=>{skip.hidden=false},6000);skip.addEventListener('click',finish);
+ setTimeout(()=>{skip.hidden=false},6000);skip.addEventListener('click',()=>finish(true));
  try{fetch(window.__srv.base+'/health',{cache:'no-store'}).catch(()=>{})}catch(e){}
  if(window.__srv)window.__srv.onReady(()=>setTimeout(finish,Math.max(0,800-(Date.now()-t0))));
 })();
@@ -5625,6 +5634,9 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
 <style>
 #ag-chip{position:relative;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;min-height:44px;padding:4px 14px 4px 5px;font:800 15px Tajawal,sans-serif;cursor:pointer;max-width:190px}
 #ag-chip.guest{padding:4px 16px}
+#ag-soc{position:relative;display:inline-grid;place-items:center;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;padding:0}
+#ag-soc svg{width:22px;height:22px}
+#ag-soc .ag-bd{position:absolute;top:-4px;left:-4px}
 #ag-chip .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ag-chip .bd{position:absolute;top:-4px;left:-4px}
 .ag-bd{min-width:20px;height:20px;border-radius:99px;background:#e0245e;color:#fff;font:800 12px/20px Tajawal,sans-serif;text-align:center;padding:0 5px;box-sizing:border-box;box-shadow:0 0 0 2px var(--card)}
@@ -5636,6 +5648,9 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
 @keyframes ag-f{from{opacity:0}}
 @keyframes ag-u{from{opacity:0;transform:translateY(14px) scale(.98)}}
 .ag-box{width:min(420px,100%);max-height:calc(100dvh - 36px);overflow:auto;background:var(--card);color:var(--ink);border-radius:24px;padding:24px 22px;box-shadow:0 24px 60px rgba(0,0,0,.25);position:relative;animation:ag-u .3s ease;text-align:center;box-sizing:border-box}
+.ag-box.inboot{width:100%;max-height:none;overflow:visible;background:none;box-shadow:none;padding:6px 0 0;border-radius:0;animation:ag-u .35s ease}
+.ag-box.inboot .ag-logo{display:none}
+.ag-back{border:0;background:none;color:var(--soft);font:800 15px Tajawal,sans-serif;cursor:pointer;min-height:40px;margin:0 0 4px}
 .ag-box.big{width:min(480px,100%);height:min(720px,calc(100dvh - 36px));padding:0;display:flex;flex-direction:column;overflow:hidden;text-align:right}
 .ag-x{position:absolute;top:12px;left:12px;width:40px;height:40px;border-radius:50%;border:0;background:var(--tray);color:var(--ink);font-size:20px;cursor:pointer;z-index:2}
 .ag-box h2{margin:4px 0 6px;font:800 24px Tajawal,sans-serif}
@@ -5725,6 +5740,8 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
  const NAME_INPUTS=['nm','f-nm','k-nm','h-nm','ph-nm','sk-nm','uc-nm','sp-nm','ch-nm','c-nm','wf-nm'];
  const ERR={nodiscord:'الدخول بالديسكورد مو مفعّل بعد',session:'انتهت جلستك، سجّل دخول من جديد',state:'الرابط انتهى، جرب مرة ثانية',cancel:'ألغيت الدخول بالديسكورد',discord:'الديسكورد ما رد، جرب مرة ثانية',taken:'حساب الديسكورد هذا مربوط بحساب ثاني',busy:'كثرت المحاولات، جرب بعد شوي'};
  const ready=()=>!!(me&&me.setup);
+ let holdRes;window.__agHold=new Promise(r=>holdRes=r);
+ let bootBox=null,bootGo=null,bootUsed=false;
 
  async function api(path,opt={}){
   const h={'Content-Type':'application/json'};if(token)h.Authorization='Bearer '+token;
@@ -5754,9 +5771,14 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
  function chip(){
   let c=$('ag-chip');
   if(!cfg.accounts){if(c)c.remove();return}
-  if(!c){const bar=document.querySelector('.hbr');if(!bar)return;c=document.createElement('button');c.type='button';c.id='ag-chip';bar.appendChild(c);c.addEventListener('click',()=>!me?auth('login'):!me.setup?setup():panel(cnt.unread&&!cnt.requests?'chats':'friends'))}
+  if(!c){const bar=document.querySelector('.hbr');if(!bar)return;c=document.createElement('button');c.type='button';c.id='ag-chip';bar.appendChild(c);c.addEventListener('click',()=>!me?auth('login'):!me.setup?setup():panel('me'))}
+  // زر الأصدقاء والرسائل (منفصل عن الحساب)
+  let so=$('ag-soc');
+  if(ready()){if(!so){so=document.createElement('button');so.type='button';so.id='ag-soc';c.parentNode.insertBefore(so,c);so.addEventListener('click',()=>panel(cnt.unread&&!cnt.requests?'chats':'friends'))}}
+  else if(so)so.remove();
   const n=cnt.unread+cnt.requests;
-  if(me&&me.setup){c.className='';c.innerHTML=avHTML(me)+'<span class="nm">'+esc(me.display)+'</span>'+(n?'<span class="bd ag-bd">'+(n>99?'99+':n)+'</span>':'');c.setAttribute('aria-label','حسابي والأصدقاء'+(n?'، عندك '+n+' جديد':''))}
+  if(so){so.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><circle cx="9" cy="12" r=".6" fill="currentColor"/><circle cx="12.5" cy="12" r=".6" fill="currentColor"/><circle cx="16" cy="12" r=".6" fill="currentColor"/></svg>'+(n?'<span class="ag-bd">'+(n>99?'99+':n)+'</span>':'');so.setAttribute('aria-label','الأصدقاء والرسائل'+(n?'، عندك '+n+' جديد':''));so.title='الأصدقاء والرسائل'}
+  if(me&&me.setup){c.className='';c.innerHTML=avHTML(me)+'<span class="nm">'+esc(me.display)+'</span>';c.setAttribute('aria-label','حسابي');c.title='حسابي'}
   else if(me){c.className='guest';c.innerHTML='<span class="nm">كمّل حسابك</span>'}
   else{c.className='guest';c.innerHTML='<span class="nm">دخول</span>';c.setAttribute('aria-label','تسجيل الدخول')}
  }
@@ -5764,6 +5786,13 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
  /* ---------- النوافذ ---------- */
  let lastFocus=null,view=null;
  function open(html,opt={}){
+  if(bootBox&&!opt.big){ // داخل شاشة التحميل
+   bootBox.className='ag-box inboot';
+   bootBox.innerHTML=(opt.closable!==false?'<button type="button" class="ag-back" id="ag-x">→ رجوع</button>':'')+html;
+   if(opt.closable!==false)$('ag-x').onclick=gate;
+   if(window.innerWidth>700&&!opt.noFocus){const f=bootBox.querySelector('input:not([type=file])');if(f)setTimeout(()=>f.focus(),60)}
+   return}
+  if(bootBox)leaveBoot();
   if(!wrap.classList.contains('on'))lastFocus=document.activeElement;
   box.className='ag-box'+(opt.big?' big':'');wrap.classList.toggle('full',!!opt.big);
   box.innerHTML=(opt.closable!==false?'<button type="button" class="ag-x" id="ag-x" aria-label="سكّر">×</button>':'')+html;
@@ -5771,7 +5800,8 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
   if(opt.closable!==false)$('ag-x').onclick=close;
   if(window.innerWidth>700&&!opt.noFocus){const f=box.querySelector('input:not([type=radio]):not([type=checkbox]):not([type=file]),textarea');if(f)setTimeout(()=>f.focus(),60)}
  }
- function close(){view=null;wrap.classList.remove('on','full');box.innerHTML='';document.documentElement.style.overflow='';if(lastFocus&&lastFocus.focus)try{lastFocus.focus()}catch(e){}}
+ function leaveBoot(){const g=bootGo;bootBox=null;bootGo=null;if(g)g()}
+ function close(){if(bootBox){view=null;leaveBoot();return}view=null;wrap.classList.remove('on','full');box.innerHTML='';document.documentElement.style.overflow='';if(lastFocus&&lastFocus.focus)try{lastFocus.focus()}catch(e){}}
  wrap.addEventListener('click',e=>{if(e.target===wrap&&$('ag-x'))close()});
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&wrap.classList.contains('on')&&$('ag-x'))close()});
  const LOGO='<svg class="ag-logo" viewBox="0 0 40 40" aria-hidden="true"><rect x="2" y="8" width="36" height="24" rx="12" fill="#e9b949"/><rect x="9" y="17" width="10" height="4" rx="2" fill="#22252d"/><rect x="12" y="14" width="4" height="10" rx="2" fill="#22252d"/><circle cx="26" cy="17" r="2.6" fill="#e8735a"/><circle cx="30" cy="22" r="2.6" fill="#22252d"/></svg>';
@@ -5846,8 +5876,9 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
  function panel(t){
   if(!ready())return me?setup():auth('login');
   tab=t||tab;view={k:'panel'};
-  open('<div class="ag-hd">'+avHTML(me)+'<div style="min-width:0"><b>'+esc(me.display)+'</b><span class="un">@'+esc(me.username)+'</span></div></div>'+
-   '<div class="ag-tb" role="tablist">'+[['friends','الأصدقاء',cnt.requests],['chats','الرسائل',cnt.unread],['me','حسابي',0]].map(([k,l,n])=>'<button type="button" role="tab" data-t="'+k+'" aria-selected="'+(tab===k)+'">'+l+(n?' <span class="ag-bd">'+n+'</span>':'')+'</button>').join('')+'</div>'+
+  const mine=tab==='me';
+  open('<div class="ag-hd">'+(mine?avHTML(me)+'<div style="min-width:0"><b id="ag-h">'+esc(me.display)+'</b><span class="un">@'+esc(me.username)+'</span></div>':'<b id="ag-h" style="font-size:20px">الأصدقاء والرسائل</b>')+'</div>'+
+   (mine?'':'<div class="ag-tb" role="tablist">'+[['friends','الأصدقاء',cnt.requests],['chats','الرسائل',cnt.unread]].map(([k,l,n])=>'<button type="button" role="tab" data-t="'+k+'" aria-selected="'+(tab===k)+'">'+l+(n?' <span class="ag-bd">'+n+'</span>':'')+'</button>').join('')+'</div>')+
    '<div class="ag-bdy" id="ag-bdy"><div class="ag-empty">لحظة…</div></div>',{big:true,noFocus:true});
   box.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>panel(b.dataset.t));
   if(tab==='friends')friendsTab();else if(tab==='chats')chatsTab();else meTab();
@@ -5955,6 +5986,9 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
    catch(x){toast(x.message);a.disabled=false}};
  }
  window.__agOpenUser=(id,src)=>userCard(id,src||'game');
+ window.__agBootGate=(el,go,kind)=>{const bx=el.querySelector('.bx');if(!bx)return go();el.classList.add('gate');bootUsed=true;
+  bootBox=document.createElement('div');bx.appendChild(bootBox);bootGo=go;
+  if(kind==='setup')setup();else gate()};
  window.__agMe=()=>ready()?me:null;
 
  /* ---------- المحادثة ---------- */
@@ -6014,16 +6048,19 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
  function whenBooted(f){if(!$('boot'))return f();const ob=new MutationObserver(()=>{if(!$('boot')){ob.disconnect();f()}});ob.observe(document.body,{childList:true})}
  const start=async()=>{
   try{const r=await fetch(base()+'/api/config',{cache:'no-store'});if(r.ok)cfg=await r.json()}catch(e){}
-  if(!cfg.accounts){chip();return}
+  if(!cfg.accounts){chip();holdRes(false);return}
   if(fromHash&&fromHash.tok){token=fromHash.tok;try{const d=await api('/api/me');setUser(d.user,fromHash.tok);cnt={unread:d.unread||0,requests:d.requests||0};
     if(fromHash.linked)toast('انربط حسابك بالديسكورد ✔');else if(d.user.setup)toast('هلا '+d.user.display+'!')}catch(x){toast(x.message)}}
   else if(token){try{const d=await api('/api/me');setUser(d.user);cnt={unread:d.unread||0,requests:d.requests||0}}catch(e){}}
   chip();
+  const inv=/[?&]join=/.test(location.search)||(location.hash&&location.hash!=='#');
+  const need=me&&!me.setup?'setup':(!me&&!LS.get('ag-guest')&&!inv&&!(fromHash&&fromHash.err))?'gate':false;
+  holdRes(need);
   whenBooted(()=>{
+   if(bootUsed)return; // القائمة طلعت داخل شاشة التحميل
    if(fromHash&&fromHash.err){toast(fromHash.err);if(!me&&!LS.get('ag-guest'))setTimeout(gate,300);return}
    if(me&&!me.setup)return setTimeout(setup,250);
    if(fromHash&&fromHash.linked&&ready())return setTimeout(()=>panel('me'),300);
-   const inv=/[?&]join=/.test(location.search)||(location.hash&&location.hash!=='#');
    if(!me&&!LS.get('ag-guest')&&!inv&&!wrap.classList.contains('on'))setTimeout(gate,250);
   });
  };
