@@ -33,8 +33,33 @@ function setUid(ws, uid) {
 }
 accounts.setRealtime({ push: pushTo, isOnline: uid => online.has(uid) });
 const bans = new Map(); // اسم الغرفة -> أرقام اللاعبين المطرودين
-const reports = new Map(); // IP -> أوقات البلاغات
+const reports = new Map();
+const finds = new Map();
+const reserved = new Map(); // أكواد محجوزة لمضيفين قاعدين ينشئون غرفهم // IP -> أوقات البحث عن غرفة
+setInterval(() => { const n = Date.now(); for (const [k, l] of finds) if (!l.some(t => n - t < 60000)) finds.delete(k); }, 300000).unref(); // IP -> أوقات البلاغات
 const server = http.createServer((req, res) => {
+  if ((req.url || '').startsWith('/new-code')) { // كود غرفة ما يتكرر بين الألعاب
+    const now = Date.now();
+    for (const [c, t] of reserved) if (t < now) reserved.delete(c);
+    const used = new Set([...rooms.keys()].map(n => n.split('-')[1]));
+    let code = '';
+    for (let i = 0; i < 300; i++) { const c = String(1000 + Math.floor(Math.random() * 9000)); if (!used.has(c) && !reserved.has(c)) { code = c; break; } }
+    if (!code) code = String(1000 + Math.floor(Math.random() * 9000));
+    reserved.set(code, now + 180000);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ code }));
+  }
+  if ((req.url || '').startsWith('/find-room')) { // الدخول بكود الغرفة من الصفحة الرئيسية
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    const now = Date.now(), l = (finds.get(ip) || []).filter(t => now - t < 60000);
+    const h = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+    if (l.length >= 20) { res.writeHead(429, h); return res.end('{"games":[]}'); }
+    l.push(now); finds.set(ip, l);
+    const code = new URL(req.url, 'http://x').searchParams.get('code') || '';
+    const games = [];
+    if (/^\d{4}$/.test(code)) for (const [name, room] of rooms) { const [g, c] = name.split('-'); if (c === code && [...room.values()].some(x => x.p && x.p.role === 'host')) games.push(g); }
+    res.writeHead(200, h); return res.end(JSON.stringify({ games }));
+  }
   if ((req.url || '').startsWith('/api/')) { accounts.handle(req, res).catch(e => { console.error(e); try { res.writeHead(500); res.end(); } catch {} }); return; }
   if (req.url === '/report' && req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' }); return res.end(); }
   if (req.url === '/report' && req.method === 'POST') {
