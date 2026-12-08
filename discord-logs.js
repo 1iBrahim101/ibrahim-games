@@ -1,6 +1,7 @@
 const queues = new Map();
 const clean = (v) => String(v ?? '').replace(/[\r\n]/g,' ').slice(0,160);
 function log(key, title, fields={}) {
+ require('./live-stats').event(key,fields.room);
  const url=process.env[key]; if(!url || !/^https:\/\/discord\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url)) return;
  let q=queues.get(key); if(!q){q={items:[],busy:false};queues.set(key,q)}
  if(q.items.length>=100)return;

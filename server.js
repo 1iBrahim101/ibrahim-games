@@ -1,6 +1,7 @@
 // Amigo’s Games — سيرفر بسيط يعرض الموقع ويربط اللاعبين ببعض (غرف + حالة كل لاعب)
 // التشغيل: npm install ثم npm start
 const http = require('http');
+const liveStats = require('./live-stats');
 const {log,state,forget}=require('./discord-logs');
 const accounts=require('./accounts');
 const {device,identity,details}=require('./activity');
@@ -39,6 +40,10 @@ const finds = new Map();
 const reserved = new Map(); // أكواد محجوزة لمضيفين قاعدين ينشئون غرفهم // IP -> أوقات البحث عن غرفة
 setInterval(() => { const n = Date.now(); for (const [k, l] of finds) if (!l.some(t => n - t < 60000)) finds.delete(k); }, 300000).unref(); // IP -> أوقات البلاغات
 const server = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/live-stats') {
+    res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'});
+    return res.end(JSON.stringify(liveStats.snapshot(rooms,wss,online)));
+  }
   if ((req.url || '').startsWith('/new-code')) { // كود غرفة ما يتكرر بين الألعاب
     const now = Date.now();
     for (const [c, t] of reserved) if (t < now) reserved.delete(c);
@@ -85,7 +90,7 @@ const server = http.createServer((req, res) => {
     return res.end('ok');
   }
   let p; try { p = decodeURIComponent((req.url || '/').split('?')[0]); } catch { log('SECURITY_LOGS','Malformed URL'); res.writeHead(400); return res.end(); }
-  if (p === '/' && req.method === 'GET') log('VISITOR_LOGS','Website page requested',device(req.headers['user-agent']));
+  if (p === '/' && req.method === 'GET') { liveStats.visit(); log('VISITOR_LOGS','Website page requested',device(req.headers['user-agent'])); }
   if (p === '/') p = '/index.html';
   const file = path.normalize(path.join(PUBLIC, p));
   if (file !== PUBLIC && !file.startsWith(PUBLIC + path.sep)) { log('SECURITY_LOGS','Blocked path'); res.writeHead(403); return res.end(); }
