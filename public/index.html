@@ -27,6 +27,8 @@
  const wsUrl=base.replace(/^http/,'ws')+'/ws';
  const readyFns=[];window.__srv={base,ready:false,onReady(f){if(window.__srv.ready)f();else readyFns.push(f)}};
  window.__selfhosted=true;
+ // كود غرفة جديد ما يتكرر مع أي غرفة ثانية (من كل الألعاب)
+ window.__ibNewCode=async()=>{try{const r=await fetch(base+'/new-code',{cache:'no-store'});const d=await r.json();if(/^\d{4}$/.test(d.code))return d.code}catch(e){}return String(1000+Math.floor(Math.random()*9000))};
  const ss={get(k){try{return JSON.parse(sessionStorage.getItem(k))}catch(e){return null}},set(k,v){try{v==null?sessionStorage.removeItem(k):sessionStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
  // رقم ثابت لهالتبويب: لو حدّثت الصفحة ترجع بنفس مكانك في الغرفة
  let myId=ss.get('ib-pid');if(typeof myId!=='string'||!/^[a-z0-9]{16,32}$/.test(myId)){myId=Math.random().toString(36).slice(2,10)+Math.random().toString(36).slice(2,10);myId=(myId+'0000000000000000').slice(0,16);ss.set('ib-pid',myId)}
@@ -2787,7 +2789,7 @@ async function host(isSolo){
  store.set('qz-name',$('nm').value.trim());
  isHost=true;solo=isSolo;G=null;newGame();
  if(!solo){
-  G.code=String(Math.floor(1000+Math.random()*9000));
+  G.code=(await window.__ibNewCode());
   try{R=await room.join('quiz-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  }
  clearInterval(hostTimer);hostTimer=setInterval(tick,250);
@@ -3163,7 +3165,7 @@ function lobby(){const old=G?.pl||[];G={gid:'',code:G?.code||'',ph:'lobby',id:(G
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAX)G.pl.push({p:x.p,n:x.n,k:x.k,al:1,on:1})}
 async function host(){
  store.set('qz-name',$('nm').value.trim());
- isHost=true;G=null;lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ isHost=true;G=null;lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('mafia-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,300);publish(true);
 }
@@ -3421,7 +3423,7 @@ function lobby(){const old=G?.pl||[];
  const me=old.find(x=>x.p==='h');G.pl.push({p:'h',n:name(),k:0,on:1,t:me?.t||'',r:me?.r||''});
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAX)G.pl.push({p:x.p,n:x.n,k:x.k,on:1,t:x.t||'',r:x.r||''})}
 async function host(){
- store.set('qz-name',$('nm').value.trim());isHost=true;G=null;my={};lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ store.set('qz-name',$('nm').value.trim());isHost=true;G=null;my={};lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('codes-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,300);publish(true);
 }
@@ -3654,7 +3656,7 @@ function lobby(){const old=G?.pl||[];G={code:G?.code||'',ph:'lobby',id:(G?.id||0
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAXP)G.pl.push({p:x.p,n:x.n,k:x.k,s:0,g:0,on:1})}
 async function host(){
  try{await LB()}catch(e){$('herr').textContent='ما قدرنا نحمّل الأسئلة، تأكد من النت وجرّب مرة ثانية.';return}
- store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('bluff-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,300);publish(true);
 }
@@ -4106,7 +4108,7 @@ const avatar=p=>`<span class="av" style="background:${PC[p.k%PC.length]}">${esc(
 function lobby(){const old=G?.pl||[];G={code:G?.code||'',ph:'lobby',id:(G?.id||0)+1,rd:0,total:opt.n,dur:opt.t*1000,L:'',stop:'',sa:0,pl:[{p:'h',n:name(),k:0,s:0,g:0,on:1}],ans:{},bad:[],pts:{}};
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAXP)G.pl.push({p:x.p,n:x.n,k:x.k,s:0,g:0,on:1})}
 async function host(){
- store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('letters-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,300);publish(true);
 }
@@ -4266,7 +4268,7 @@ function paint(cv,st){const r=cv.getBoundingClientRect(),dpr=window.devicePixelR
 function lobby(){const old=G?.pl||[];G={gid:'',code:G?.code||'',ph:'lobby',id:(G?.id||0)+1,k:0,S:0,dur:0,order:[],pl:[{p:'h',n:name(),k:0,on:1}],done:[],rc:0,rs:0};
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAXP)G.pl.push({p:x.p,n:x.n,k:x.k,on:1})}
 async function host(){
- store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('phone-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,400);publish(true);
 }
@@ -4559,7 +4561,7 @@ function finishCheck(){const g=new Chess();for(const m of G.mv)g.move(m,{sloppy:
  if(g.in_checkmate())G.res=(g.turn()==='w'?'الأسود':'الأبيض')+' فاز بكش مات!';else if(g.in_draw()||g.in_stalemate())G.res='تعادل';}
 async function host(){
  store.set('qz-name',$('nm').value.trim());isHost=true;
- G={code:String(Math.floor(1000+Math.random()*9000)),ph:'wait',id:1,wn:name(),b:'',bn:'',mv:[],res:'',flag:'',tc:tc,cl:tc?{w:tc.b,b:tc.b}:null,run:0};hostLast=0;
+ G={code:(await window.__ibNewCode()),ph:'wait',id:1,wn:name(),b:'',bn:'',mv:[],res:'',flag:'',tc:tc,cl:tc?{w:tc.b,b:tc.b}:null,run:0};hostLast=0;
  try{R=await room.join('chess-'+G.code);R.onPeers(()=>hostTick())}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة.';return}
  clearInterval(hostTimer);hostTimer=setInterval(hostTick,400);fresh();publish();
 }
@@ -4694,7 +4696,7 @@ function renderTools(){$('tools').innerHTML=INK.map((c,j)=>`<button class="sw" d
 function lobby(){const old=G?.pl||[];G={code:G?.code||'',ph:'lobby',id:(G?.id||0)+1,rd:0,total:opt.n,dur:opt.t*1000,order:[],ti:-1,dr:'',opts:[],word:'',feed:[],got:[],hint:[],pl:[{p:'h',n:name(),k:0,s:0,g:0,on:1}]};
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAXP)G.pl.push({p:x.p,n:x.n,k:x.k,s:0,g:0,on:1})}
 async function host(){
- store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('sketch-'+G.code);R.onPeers(()=>{guesses();sync();publish();drawFromPeers()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,300);publish(true);
 }
@@ -4861,7 +4863,7 @@ function mix(n,w){const u=n>=9?3:n>=6?2:1,ww=w&&n>=5?1:0,r=[...Array(u).fill('u'
 function lobby(){const old=G?.pl||[];G={gid:'',code:G?.code||'',ph:'lobby',id:(G?.id||0)+1,dur:0,rnd:0,wd:{c:'',u:''},rl:{},rv:{},ord:[],cur:0,clues:[],done:[],vt:{},out:null,win:'',wg:'',pl:[{p:'h',n:name(),k:0,al:1,on:1}]};
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAX)G.pl.push({p:x.p,n:x.n,k:x.k,al:1,on:1})}
 async function host(){
- store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('under-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,300);publish(true);
 }
@@ -5081,7 +5083,7 @@ const fmt=ms=>{const s=Math.max(0,Math.ceil(ms/1000));return Math.floor(s/60)+':
 function lobby(){const old=G?.pl||[];G={gid:'',code:G?.code||'',ph:'lobby',id:(G?.id||0)+1,dur:0,left:0,loc:-1,rl:{},spy:'',first:'',acc:null,used:[],res:null,fv:{},pl:[{p:'h',n:name(),k:0,on:1}]};
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAX)G.pl.push({p:x.p,n:x.n,k:x.k,on:1})}
 async function host(){
- store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ store.set('qz-name',$('nm').value.trim());isHost=true;G=null;lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('spy-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,300);publish(true);
 }
@@ -5268,7 +5270,7 @@ const avatar=p=>`<span class="av" style="background:${PC[p.k%PC.length]}">${esc(
 function lobby(){const old=G?.pl||[];G={code:G?.code||'',ph:'lobby',id:(G?.id||0)+1,dur:0,rd:0,n:nq,mode,q:null,votes:{},got:{},tops:{},pl:[{p:'h',n:name(),k:0,on:1}]};
  for(const x of old)if(x.p!=='h'&&x.on&&G.pl.length<MAX)G.pl.push({p:x.p,n:x.n,k:x.k,on:1})}
 async function host(){
- store.set('qz-name',$('nm').value.trim());isHost=true;G=null;my={};lobby();G.code=String(Math.floor(1000+Math.random()*9000));
+ store.set('qz-name',$('nm').value.trim());isHost=true;G=null;my={};lobby();G.code=(await window.__ibNewCode());
  try{R=await room.join('whof-'+G.code);R.onPeers(()=>{sync();publish()})}catch(e){isHost=false;$('herr').textContent='ما قدرنا ننشئ الغرفة، جرّب مرة ثانية.';return}
  clearInterval(hostTimer);hostTimer=setInterval(tick,300);publish(true);
 }
@@ -5520,7 +5522,7 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
  const $=id=>document.getElementById(id);
  const toast=m=>{const el=$('hub-toast');if(!el)return;el.textContent=m;el.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>el.classList.remove('on'),3200)};
  const MAP={quiz:['nm','cd','b-join','l-code'],mafia:['f-nm','f-cd','f-join','f-code'],bluff:['k-nm','k-cd','k-join','k-code'],letters:['h-nm','h-cd','h-join','h-code'],phone:['ph-nm','ph-cd','ph-join','ph-code'],sketch:['sk-nm','sk-cd','sk-join','sk-code'],under:['uc-nm','uc-cd','uc-join','uc-code'],spy:['sp-nm','sp-cd','sp-join','sp-code'],chess:['ch-nm','ch-cd','ch-join','ch-code'],codes:['c-nm','c-cd','c-join','c-code'],whof:['wf-nm','wf-cd','wf-join','wf-code']};
- const NAMES={quiz:'تحدي الأسئلة',mafia:'المافيا',bluff:'كذّبها',letters:'حروف',phone:'تلفون خربان',sketch:'خربشة',under:'المندس',spy:'الجاسوس',chess:'شطرنج'};
+ const NAMES={quiz:'تحدي الأسئلة',mafia:'المافيا',bluff:'كذّبها',letters:'حروف',phone:'تلفون خربان',sketch:'خربشة',under:'المندس',spy:'الجاسوس',chess:'شطرنج',codes:'كودنيمز',whof:'مين فينا؟'};
  const gameOfRoom=r=>{const p=String(r||'').split('-')[0];return {quiz:'quiz',mafia:'mafia',bluff:'bluff',letters:'letters',phone:'phone',sketch:'sketch',under:'under',spy:'spy',chess:'chess',codes:'codes',whof:'whof'}[p]||null};
 
  /* ---------- الدخول التلقائي (رابط دعوة أو بعد تحديث الصفحة) ---------- */
@@ -5533,6 +5535,7 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
    if(game==='chess'){const mo=$('ch-mo');if(mo&&mo.getAttribute('aria-pressed')!=='true')mo.click()}
    if(!cd||!jb){if(tries++<40)setTimeout(go,150);return}
    cd.value=code;
+   if(!nm.value.trim()){try{const sv=JSON.parse(localStorage.getItem('qz-name')||'null');if(sv){nm.value=sv;nm.dispatchEvent(new Event('input',{bubbles:true}))}}catch(x){}}
    if(!nm.value.trim()){nm.focus();toast('اكتب اسمك واضغط «ادخل» عشان تدخل الغرفة '+code);return}
    if(jb.disabled){if(tries++<60)setTimeout(go,200);return}
    jb.click();if(!quiet)toast('جاري الدخول للغرفة '+code+'…');
@@ -5550,6 +5553,35 @@ const toast=m=>{const el=document.getElementById('hub-toast');el.textContent=m;e
       if(ok)toast('رجعناك لغرفتك '+code+' وكمّلت اللعبة');else{ss.set('ib-last',null);toast('غرفتك انقطعت لأن الصفحة تحدّثت وطال الوقت. أنشئ غرفة جديدة.')}return}
      if(++n<40)setTimeout(tryR,250);else{ss.set('ib-last',null);toast('غرفتك انقطعت. أنشئ غرفة جديدة.')}};
     setTimeout(tryR,300)}}}
+
+ /* ---------- الدخول بكود الغرفة من الصفحة الرئيسية ---------- */
+ {
+  const srch=document.querySelector('#home .tools .srch');
+  if(srch){
+   const st=document.createElement('style');st.textContent='.srow{display:flex;gap:10px;align-items:stretch}.srow .srch{flex:1;min-width:0}.jn{display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:0 6px 0 12px;min-height:58px;box-shadow:var(--sh-1);transition:box-shadow .2s,border-color .2s}.jn:focus-within{border-color:var(--acc);box-shadow:0 0 0 4px color-mix(in srgb,var(--acc) 18%,transparent),var(--sh-1)}.jn input{width:118px;border:0;background:none;outline:0;font:700 18px Tajawal,sans-serif;color:var(--ink);min-height:56px;text-align:center;letter-spacing:.12em}.jn input::placeholder{letter-spacing:0;font-weight:600;color:var(--soft)}.jn button{border:0;border-radius:13px;min-height:44px;padding:0 16px;font:800 15px Tajawal,sans-serif;background:var(--acc,#3a5a8c);color:#fff;cursor:pointer;white-space:nowrap}.jn button[disabled]{opacity:.6}.jpick{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-weight:700;font-size:14px}.jpick button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;min-height:40px;padding:0 14px;font:800 14px Tajawal,sans-serif;cursor:pointer}@media(max-width:520px){.jn input{width:84px;font-size:17px}.jn button{padding:0 12px}}';
+   document.head.appendChild(st);
+   const row=document.createElement('div');row.className='srow';srch.parentNode.insertBefore(row,srch);row.appendChild(srch);
+   const f=document.createElement('form');f.className='jn';f.setAttribute('aria-label','ادخل غرفة بالكود');
+   f.innerHTML='<input id="hub-code" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="كود الغرفة" aria-label="كود الغرفة" autocomplete="off"><button id="hub-codego">ادخل</button>';
+   row.appendChild(f);
+   const pick=document.createElement('div');pick.className='jpick';pick.hidden=true;row.insertAdjacentElement('afterend',pick);
+   const inp=f.querySelector('input'),go=f.querySelector('button');
+   const toDigits=v=>v.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/\D/g,'').slice(0,4);
+   inp.addEventListener('input',()=>{const v=toDigits(inp.value);if(v!==inp.value)inp.value=v;pick.hidden=true});
+   f.addEventListener('submit',async e=>{e.preventDefault();const code=toDigits(inp.value);
+    if(code.length!==4){toast('الكود ٤ أرقام');inp.focus();return}
+    go.disabled=true;pick.hidden=true;
+    try{const r=await fetch(((window.__srv&&window.__srv.base)||'')+'/find-room?code='+code,{cache:'no-store'});const d=await r.json();
+     const gs=(d.games||[]).map(gameOfRoom).filter(g=>g&&MAP[g]);
+     if(!gs.length){toast('ما لقينا غرفة بهالكود. تأكد منه أو إن المضيف لسا فاتحها');return}
+     if(gs.length===1){inp.value='';autoJoin(gs[0],code);return}
+     pick.innerHTML='<span>فيه أكثر من غرفة بهالكود، اختر اللعبة:</span>';
+     for(const g of gs){const b=document.createElement('button');b.type='button';b.textContent=NAMES[g]||g;b.onclick=()=>{pick.hidden=true;inp.value='';autoJoin(g,code)};pick.appendChild(b)}
+     pick.hidden=false}
+    catch(x){toast('ما قدرنا نوصل للسيرفر، جرب مرة ثانية')}
+    finally{go.disabled=false}});
+  }
+ }
 
  /* ---------- تنبيه للمضيف قبل ما يطلع ---------- */
  
