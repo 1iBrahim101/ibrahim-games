@@ -57,3 +57,5 @@
 - **لازم يشتغل `server.js`** عشان الألعاب الجماعية من الجوالات تشتغل. لو رفعت `index.html` لحاله على استضافة ملفات ثابتة (مثل GitHub Pages)، بتشتغل بس الألعاب اللي على جهاز واحد (سين جيم، كودنيمز، تابو، شطرنج على جهاز واحد).
 - محرك تحليل الشطرنج ومكتبة قواعد الشطرنج والخطوط تتحمّل من الإنترنت (jsdelivr و Google Fonts)، فالموقع يحتاج اتصال.
 - الغرف ما تنحفظ: لو طلع المضيف أو انطفى السيرفر تنتهي الجولة.
+
+Discord logs: configure the 13 webhook environment variables in Render. Never commit webhook URLs. Use the Web Service URL for multiplayer and visitor logs. Host-reported online game results are not independently verified; local-only games are not logged.

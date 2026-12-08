@@ -23,7 +23,7 @@
 (function(){
  // عنوان السيرفر: لو الصفحة مرفوعة على نفس السيرفر نستخدمه، وإلا نستخدم هذا
  const SERVER='https://ibrahim-games.onrender.com';
- const base=(location.hostname===new URL(SERVER).hostname||location.hostname==='localhost'||location.hostname.startsWith('192.168.')||location.hostname.startsWith('10.'))?location.origin:SERVER;
+ const base=((location.hostname.endsWith('.onrender.com')&&location.hostname!=='ibrahimgames.onrender.com')||location.hostname===new URL(SERVER).hostname||location.hostname==='localhost'||location.hostname.startsWith('192.168.')||location.hostname.startsWith('10.'))?location.origin:SERVER;
  const wsUrl=base.replace(/^http/,'ws')+'/ws';
  const readyFns=[];window.__srv={base,ready:false,onReady(f){if(window.__srv.ready)f();else readyFns.push(f)}};
  window.__selfhosted=true;
