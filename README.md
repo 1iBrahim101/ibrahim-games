@@ -1,4 +1,4 @@
-# iBrahim Games
+# Amigo’s Games
 
 موقع ألعاب جماعية: المافيا، المندس، الجاسوس، خربشة، كذّبها، حروف، تلفون خربان، تحدي الأسئلة، شطرنج، سين جيم، كودنيمز، تابو.
 
@@ -58,4 +58,44 @@
 - محرك تحليل الشطرنج ومكتبة قواعد الشطرنج والخطوط تتحمّل من الإنترنت (jsdelivr و Google Fonts)، فالموقع يحتاج اتصال.
 - الغرف ما تنحفظ: لو طلع المضيف أو انطفى السيرفر تنتهي الجولة.
 
-Discord logs: configure the 13 webhook environment variables in Render. Never commit webhook URLs. Use the Web Service URL for multiplayer and visitor logs. Host-reported online game results are not independently verified; local-only games are not logged.
+## التحديث الأخير (الأمان والسرعة)
+
+- **سرية الأجوبة:** في تحدي الأسئلة وكذّبها ما يوصل الجواب الصحيح لجوالات اللاعبين إلا وقت الكشف.
+- **بنوك الأسئلة صارت ملفات منفصلة** في مجلد `public/banks` (لازم ترفعه)، ويحمّلها المضيف بس. الصفحة صارت أخف بالنص تقريبًا.
+- **رجوع المضيف:** لو حدّث المضيف الصفحة خلال دقيقة، يرجع لغرفته واللعبة تكمل (كل الألعاب الجماعية ما عدا الشطرنج).
+- **طرد لاعب:** المضيف يشوف زر 👥 فوق، ومنه يطرد أي لاعب، والمطرود ما يقدر يرجع لنفس الغرفة.
+- **فلتر الأسماء:** الأسماء المسيئة تتحول تلقائيًا إلى «لاعب».
+- **بلاغ عن سؤال:** بعد كشف الجواب يطلع زر 🚩، والبلاغ يوصل لقناة ديسكورد. أضف متغير جديد في Render اسمه `REPORT_LOGS` وحط فيه رابط Webhook للقناة.
+
+### عشان السيرفر ما ينام
+سوّ حساب مجاني في uptimerobot.com وأضف Monitor من نوع HTTP على الرابط:
+`https://ibrahim-games.onrender.com/health` كل 5 دقايق.
+
+Discord logs: configure the 14 webhook environment variables in Render (the 13 below plus REPORT_LOGS). Never commit webhook URLs. Use the Web Service URL for multiplayer and visitor logs. Host-reported online game results are not independently verified; local-only games are not logged.
+
+## الحسابات والأصدقاء والشات (النسخة التجريبية)
+
+الحسابات تشتغل بس لو حطيت `DATABASE_URL`. بدونه يختفي زر «دخول» والموقع يشتغل عادي باللعب المجاني.
+
+في إعدادات الخدمة على Render ← Environment، أضف:
+
+| المتغير | وش هو |
+|---|---|
+| `DATABASE_URL` | رابط قاعدة Postgres (من Supabase: Connect ← Session pooler). **لازم** |
+| `SESSION_SECRET` | نص عشوائي طويل (٤٠ حرف أو أكثر). لا تغيّره، لو تغيّر يطلع الكل من حساباتهم. **لازم** |
+| `PUBLIC_URL` | رابط الخدمة نفسها، مثل `https://amigos-test.onrender.com` |
+| `DISCORD_CLIENT_ID` | (اختياري) من Discord Developer Portal ← OAuth2 |
+| `DISCORD_CLIENT_SECRET` | (اختياري) من نفس المكان (سري، لا تشاركه) |
+| `ACCOUNT_LOGS` | (اختياري) Webhook يوصلك فيه كل حساب جديد |
+| `ALLOWED_ORIGINS` | (اختياري) لو الموقع على رابط ثاني غير الخدمة، حطه هنا |
+
+وفي Discord Developer Portal ← OAuth2 ← Redirects أضف:
+`https://amigos-test.onrender.com/api/discord/callback` (غيّر الرابط حسب اسم خدمتك)
+
+الجداول تنسوّى في القاعدة تلقائياً أول ما يشتغل السيرفر (ag_users, ag_rel, ag_msg).
+
+ملاحظات:
+- Supabase المجاني يوقف المشروع لو ما فيه نشاط أسبوع. السيرفر يسوي طلب صغير على القاعدة كل ٦ ساعات لما يجيه `/health`، فخل UptimeRobot شغال على `/health`.
+- الرسائل الأقدم من ٩٠ يوم تنمسح تلقائياً عشان القاعدة ما تمتلي.
+- ما فيه "نسيت كلمة السر" بالإيميل (يحتاج خدمة إرسال إيميلات). اللي ربط ديسكورد يقدر يدخل فيه ويحط كلمة سر جديدة.
+- الكلمات الممنوعة في الأسماء في ملف `badwords.js`، تقدر تضيف عليها.

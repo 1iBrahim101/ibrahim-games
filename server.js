@@ -1,7 +1,8 @@
-// iBrahim Games — سيرفر بسيط يعرض الموقع ويربط اللاعبين ببعض (غرف + حالة كل لاعب)
+// Amigo’s Games — سيرفر بسيط يعرض الموقع ويربط اللاعبين ببعض (غرف + حالة كل لاعب)
 // التشغيل: npm install ثم npm start
 const http = require('http');
 const {log,state,forget}=require('./discord-logs');
+const accounts=require('./accounts');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
@@ -10,8 +11,50 @@ const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 
+// فلتر بسيط للأسماء المسيئة (يشتغل على كل الألعاب)
+// فلتر الأسماء المسيئة: القائمة في badwords.js
+const { isBadName } = require('./badwords');
+function cleanPres(p) {
+  if (!p || typeof p !== 'object' || typeof p.n !== 'string') return p;
+  let n = p.n.replace(/[\u0000-\u001f‎‏‪-‮⁦-⁩]/g,'').trim().slice(0,16);
+  if (!n || isBadName(n)) n = 'لاعب';
+  return n === p.n ? p : { ...p, n };
+}
+// اللاعبين المسجلين المتصلين: رقم الحساب -> اتصالاتهم
+const online = new Map();
+function pushTo(uid, obj) { const set = online.get(uid); if (!set) return; const s = JSON.stringify({ t: 'ag', ...obj }); for (const w of set) if (w.readyState === 1) try { w.send(s); } catch {} }
+function setUid(ws, uid) {
+  if (ws.uid === uid) return;
+  const old = ws.uid;
+  if (old) { const set = online.get(old); if (set) { set.delete(ws); if (!set.size) { online.delete(old); accounts.onlineChanged(old, false); } } }
+  ws.uid = uid || null;
+  if (uid) { let set = online.get(uid); const first = !set; if (!set) online.set(uid, set = new Set()); set.add(ws); if (first) accounts.onlineChanged(uid, true); }
+  for (const name of ws.rooms) { const c = rooms.get(name)?.get(ws.pid); if (c && c.ws === ws) { c.uid = ws.uid; broadcast(name); } }
+}
+accounts.setRealtime({ push: pushTo, isOnline: uid => online.has(uid) });
+const bans = new Map(); // اسم الغرفة -> أرقام اللاعبين المطرودين
+const reports = new Map(); // IP -> أوقات البلاغات
 const server = http.createServer((req, res) => {
+  if ((req.url || '').startsWith('/api/')) { accounts.handle(req, res).catch(e => { console.error(e); try { res.writeHead(500); res.end(); } catch {} }); return; }
+  if (req.url === '/report' && req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' }); return res.end(); }
+  if (req.url === '/report' && req.method === 'POST') {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    const now = Date.now(), list = (reports.get(ip) || []).filter(t => now - t < 600000);
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 4000) req.destroy(); });
+    req.on('end', () => {
+      res.writeHead(204, { 'Access-Control-Allow-Origin': '*' }); res.end();
+      if (list.length >= 10) return;
+      list.push(now); reports.set(ip, list);
+      let d; try { d = JSON.parse(body); } catch { return; }
+      if (!d || typeof d !== 'object') return;
+      const f = v => String(v ?? '').slice(0, 300);
+      log('REPORT_LOGS', 'بلاغ عن سؤال', { 'اللعبة': f(d.game), 'القسم': f(d.cat), 'السؤال': f(d.q), 'الجواب المسجّل': f(d.a), 'الملاحظة': f(d.why) || '—' });
+    });
+    return;
+  }
   if ((req.url || '').startsWith('/health')) {
+    accounts.keepAlive();
     res.writeHead(200, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
     return res.end('ok');
   }
@@ -35,7 +78,7 @@ const GRACE = 60000; // لو انقطع لاعب، نخلي مكانه محجو�
 function broadcast(name) {
   const room = rooms.get(name);
   if (!room) return;
-  const list = [...room].map(([id, c]) => ({ id, p: c.p }));
+  const list = [...room].map(([id, c]) => ({ id, p: c.p, ...(c.uid ? { u: c.uid } : {}) }));
   const msg = JSON.stringify({ t: 'peers', room: name, list });
   for (const c of room.values()) if (c.ws && c.ws.readyState === 1) c.ws.send(msg);
 }
@@ -46,7 +89,7 @@ function drop(name, pid) {
   if (c.timer) clearTimeout(c.timer);
   room.delete(pid);
   log('PLAYER_LEAVE','Player left',{room:name,player:c.p?.n||pid});
-  if (room.size === 0) { rooms.delete(name); forget(name); log('ROOM_DELETED','Room deleted',{room:name}); } else broadcast(name);
+  if (room.size === 0) { rooms.delete(name); bans.delete(name); forget(name); log('ROOM_DELETED','Room deleted',{room:name}); } else broadcast(name);
 }
 function leave(ws, name) {
   const c = rooms.get(name)?.get(ws.pid);
@@ -72,17 +115,19 @@ wss.on('connection', ws => {
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object') return;
     if (m.t === 'hello' && typeof m.id === 'string' && /^[a-z0-9]{8,32}$/.test(m.id)) { ws.pid = m.id; return; }
+    if (m.t === 'auth') { if (typeof m.token !== 'string' || !m.token) return setUid(ws, null); accounts.wsUser(m.token).then(u => { if (ws.readyState === 1) setUid(ws, u ? u.id : null); }).catch(() => {}); return; }
     if (!ws.pid || typeof m.room !== 'string' || !/^[a-z0-9][a-z0-9_.-]{0,47}$/.test(m.room)) return;
     if (m.t === 'join') {
       if (!ws.rooms.has(m.room) && ws.rooms.size >= MAX_ROOMS_PER_CLIENT) return;
+      if (bans.get(m.room)?.has(ws.pid)) { try { ws.send(JSON.stringify({ t: 'kicked', room: m.room })); } catch {} return; }
       if (!rooms.has(m.room)) { rooms.set(m.room, new Map()); log('ROOM_CREATED','Room created',{room:m.room}); }
       const room = rooms.get(m.room);
       const old = room.get(ws.pid);
       if (!old && room.size >= MAX_PEERS) return;
       if (old && old.timer) clearTimeout(old.timer);
       if (old && old.ws && old.ws !== ws) { try { old.ws.rooms.delete(m.room); } catch {} }
-      const p = (m.p && typeof m.p === 'object' && Object.keys(m.p).length) ? m.p : (old ? old.p : {});
-      room.set(ws.pid, { ws, p });
+      const p = cleanPres((m.p && typeof m.p === 'object' && Object.keys(m.p).length) ? m.p : (old ? old.p : {}));
+      room.set(ws.pid, { ws, p, uid: ws.uid || null });
       ws.rooms.add(m.room);
       if (!old) log('PLAYER_JOIN','Player joined',{room:m.room,player:p.n||ws.pid});
       state(m.room,p);
@@ -90,7 +135,7 @@ wss.on('connection', ws => {
     } else if (m.t === 'pres') {
       const c = rooms.get(m.room)?.get(ws.pid);
       if (!c || c.ws !== ws || !m.p || typeof m.p !== 'object') return;
-      c.p = m.p;
+      c.p = cleanPres(m.p);
       state(m.room,c.p);
       broadcast(m.room);
     } else if (m.t === 'to') {
@@ -98,11 +143,22 @@ wss.on('connection', ws => {
       const c = rooms.get(m.room)?.get(String(m.to));
       if (!rooms.get(m.room)?.has(ws.pid)) return;
       if (c && c.ws && c.ws.readyState === 1) c.ws.send(JSON.stringify({ t: 'priv', room: m.room, from: ws.pid, d: m.d }));
+    } else if (m.t === 'kick') {
+      // طرد لاعب: يقبله السيرفر من المضيف بس
+      const room = rooms.get(m.room), me = room?.get(ws.pid), to = String(m.to || '');
+      if (!me || me.ws !== ws || me.p?.role !== 'host' || to === ws.pid) return;
+      const c = room.get(to);
+      if (!c || c.p?.role === 'host') return;
+      if (!bans.has(m.room)) bans.set(m.room, new Set());
+      bans.get(m.room).add(to);
+      if (c.ws && c.ws.readyState === 1) { try { c.ws.send(JSON.stringify({ t: 'kicked', room: m.room })); } catch {} c.ws.rooms.delete(m.room); }
+      log('PLAYER_LEAVE', 'Player kicked', { room: m.room, player: c.p?.n || to });
+      drop(m.room, to);
     } else if (m.t === 'leave') {
       leave(ws, m.room);
     }
   });
-  ws.on('close', () => { for (const name of [...ws.rooms]) away(ws, name); });
+  ws.on('close', () => { for (const name of [...ws.rooms]) away(ws, name); if (ws.uid) { const u = ws.uid; ws.rooms = new Set(); setUid(ws, null); } });
 });
 
 // نتأكد إن الاتصالات حية
@@ -114,4 +170,4 @@ setInterval(() => {
   }
 }, 25000);
 
-server.listen(PORT, () => { console.log(`iBrahim Games شغال على http://localhost:${PORT}`); log('WEBSITE_LOGS','Website server online'); log('DEPLOYMENT_LOGS','Server process started',{commit:process.env.RENDER_GIT_COMMIT||'local'}); });
+server.listen(PORT, () => { console.log(`Amigo’s Games شغال على http://localhost:${PORT}`); log('WEBSITE_LOGS','Website server online'); log('DEPLOYMENT_LOGS','Server process started',{commit:process.env.RENDER_GIT_COMMIT||'local'}); });
