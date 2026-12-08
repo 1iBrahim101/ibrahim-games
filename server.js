@@ -3,6 +3,7 @@
 const http = require('http');
 const {log,state,forget}=require('./discord-logs');
 const accounts=require('./accounts');
+const {device,identity,details}=require('./activity');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
@@ -84,7 +85,7 @@ const server = http.createServer((req, res) => {
     return res.end('ok');
   }
   let p; try { p = decodeURIComponent((req.url || '/').split('?')[0]); } catch { log('SECURITY_LOGS','Malformed URL'); res.writeHead(400); return res.end(); }
-  if (p === '/' && req.method === 'GET') log('VISITOR_LOGS','Website page requested');
+  if (p === '/' && req.method === 'GET') log('VISITOR_LOGS','Website page requested',device(req.headers['user-agent']));
   if (p === '/') p = '/index.html';
   const file = path.normalize(path.join(PUBLIC, p));
   if (file !== PUBLIC && !file.startsWith(PUBLIC + path.sep)) { log('SECURITY_LOGS','Blocked path'); res.writeHead(403); return res.end(); }
@@ -113,7 +114,7 @@ function drop(name, pid) {
   const c = room.get(pid);
   if (c.timer) clearTimeout(c.timer);
   room.delete(pid);
-  log('PLAYER_LEAVE','Player left',{room:name,player:c.p?.n||pid});
+  log('PLAYER_LEAVE','Player left',{...details(name,c,pid),Players:room.size,'Duration seconds':Math.round((Date.now()-c.joined)/1000)});
   if (room.size === 0) { rooms.delete(name); bans.delete(name); forget(name); log('ROOM_DELETED','Room deleted',{room:name}); } else broadcast(name);
 }
 function leave(ws, name) {
@@ -129,7 +130,8 @@ function away(ws, name) {
 }
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_MSG });
-wss.on('connection', ws => {
+wss.on('connection', (ws,req) => {
+  ws.device=device(req.headers['user-agent']); ws.profile=null; ws.authSeq=0;
   ws.pid = null;
   ws.on('error', e=>log('ERROR_LOGS','WebSocket error',{code:e.code||'unknown'}));
   ws.rooms = new Set();
@@ -140,28 +142,29 @@ wss.on('connection', ws => {
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object') return;
     if (m.t === 'hello' && typeof m.id === 'string' && /^[a-z0-9]{8,32}$/.test(m.id)) { ws.pid = m.id; return; }
-    if (m.t === 'auth') { if (typeof m.token !== 'string' || !m.token) return setUid(ws, null); accounts.wsUser(m.token).then(u => { if (ws.readyState === 1) setUid(ws, u ? u.id : null); }).catch(() => {}); return; }
+    if (m.t === 'auth') { const seq=++ws.authSeq; ws.profile=null; setUid(ws,null); for(const name of ws.rooms){const c=rooms.get(name)?.get(ws.pid);if(c?.ws===ws)c.profile=null;} if(typeof m.token!=='string'||!m.token)return; accounts.wsUser(m.token).then(u=>{if(ws.readyState!==1||seq!==ws.authSeq||!u)return; ws.profile=u; setUid(ws,u.id); for(const name of ws.rooms){const c=rooms.get(name)?.get(ws.pid);if(c?.ws===ws){c.profile=u;log('PLAYER_JOIN','Room account verified',details(name,c,ws.pid));}} log('WEBSITE_LOGS','Verified account connected',{...identity(u),...ws.device});}).catch(()=>{}); return; }
     if (!ws.pid || typeof m.room !== 'string' || !/^[a-z0-9][a-z0-9_.-]{0,47}$/.test(m.room)) return;
     if (m.t === 'join') {
       if (!ws.rooms.has(m.room) && ws.rooms.size >= MAX_ROOMS_PER_CLIENT) return;
       if (bans.get(m.room)?.has(ws.pid)) { try { ws.send(JSON.stringify({ t: 'kicked', room: m.room })); } catch {} return; }
-      if (!rooms.has(m.room)) { rooms.set(m.room, new Map()); log('ROOM_CREATED','Room created',{room:m.room}); }
+      const fresh=!rooms.has(m.room); if(fresh) rooms.set(m.room,new Map());
       const room = rooms.get(m.room);
       const old = room.get(ws.pid);
       if (!old && room.size >= MAX_PEERS) return;
       if (old && old.timer) clearTimeout(old.timer);
       if (old && old.ws && old.ws !== ws) { try { old.ws.rooms.delete(m.room); } catch {} }
       const p = cleanPres((m.p && typeof m.p === 'object' && Object.keys(m.p).length) ? m.p : (old ? old.p : {}));
-      room.set(ws.pid, { ws, p, uid: ws.uid || null });
+      const entry={ws,p,uid:ws.uid||null,profile:ws.profile,device:ws.device,joined:old?.joined||Date.now()}; room.set(ws.pid,entry);
       ws.rooms.add(m.room);
-      if (!old) log('PLAYER_JOIN','Player joined',{room:m.room,player:p.n||ws.pid});
-      state(m.room,p);
+      if(fresh) log('ROOM_CREATED','Room created',{...details(m.room,entry,ws.pid),Players:room.size});
+      if (!old) log('PLAYER_JOIN','Player joined',{...details(m.room,entry,ws.pid),Players:room.size});
+      state(m.room,p,details(m.room,entry,ws.pid));
       broadcast(m.room);
     } else if (m.t === 'pres') {
       const c = rooms.get(m.room)?.get(ws.pid);
       if (!c || c.ws !== ws || !m.p || typeof m.p !== 'object') return;
       c.p = cleanPres(m.p);
-      state(m.room,c.p);
+      state(m.room,c.p,details(m.room,c,ws.pid));
       broadcast(m.room);
     } else if (m.t === 'to') {
       // رسالة خاصة للاعب واحد (مثل دوره السري)
@@ -177,7 +180,7 @@ wss.on('connection', ws => {
       if (!bans.has(m.room)) bans.set(m.room, new Set());
       bans.get(m.room).add(to);
       if (c.ws && c.ws.readyState === 1) { try { c.ws.send(JSON.stringify({ t: 'kicked', room: m.room })); } catch {} c.ws.rooms.delete(m.room); }
-      log('PLAYER_LEAVE', 'Player kicked', { room: m.room, player: c.p?.n || to });
+      log('PLAYER_LEAVE', 'Player kicked', { ...details(m.room,c,to), 'Kicked by':ws.profile?.uname||me.p?.n||ws.pid });
       drop(m.room, to);
     } else if (m.t === 'leave') {
       leave(ws, m.room);

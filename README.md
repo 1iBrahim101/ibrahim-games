@@ -28,7 +28,7 @@
 3. الإعدادات:
    - Build Command: `npm install`
    - Start Command: `npm start`
-4. اضغط Deploy، وبعد دقايق يعطيك رابط مثل `https://ibrahim-games.onrender.com`
+4. اضغط Deploy، وبعد دقايق يعطيك رابط مثل `https://amigos-games.onrender.com`
 5. تقدر تربطه بدومين خاص فيك من إعدادات Render (Custom Domain).
 
 ملاحظة: النسخة المجانية في Render تنام إذا ما فتح الموقع أحد فترة، فأول فتحة بعدها تاخذ نص دقيقة تقريبًا.
@@ -42,7 +42,7 @@
 1. ارفع الصفحة كـ **Static Site** (مجاني وما ينام): في Render اختر **New → Static Site**، واختر نفس المستودع.
    - Build Command: خلّه فاضي (أو اكتب `echo ok`)
    - Publish Directory: `public`
-2. السيرفر (Web Service) يبقى مثل ما هو، والصفحة تتصل فيه تلقائي على `https://ibrahim-games.onrender.com`.
+2. السيرفر (Web Service) يبقى مثل ما هو، والصفحة تتصل فيه تلقائي على `https://amigos-games.onrender.com`.
 3. استخدم رابط الـ Static Site كرابط الموقع الأساسي. أول ما يفتح أحد الموقع تطلع له شاشة تحميل وتصحّي السيرفر، وتختفي أول ما يصحى (أقصى شي دقيقة).
 
 لو غيّرت اسم الـ Web Service، عدّل السطر `const SERVER=` في أول `public/index.html`.
@@ -69,7 +69,7 @@
 
 ### عشان السيرفر ما ينام
 سوّ حساب مجاني في uptimerobot.com وأضف Monitor من نوع HTTP على الرابط:
-`https://ibrahim-games.onrender.com/health` كل 5 دقايق.
+`https://amigos-games.onrender.com/health` كل 5 دقايق.
 
 Discord logs: configure the 14 webhook environment variables in Render (the 13 below plus REPORT_LOGS). Never commit webhook URLs. Use the Web Service URL for multiplayer and visitor logs. Host-reported online game results are not independently verified; local-only games are not logged.
 
@@ -83,14 +83,14 @@ Discord logs: configure the 14 webhook environment variables in Render (the 13 b
 |---|---|
 | `DATABASE_URL` | رابط قاعدة Postgres (من Supabase: Connect ← Session pooler). **لازم** |
 | `SESSION_SECRET` | نص عشوائي طويل (٤٠ حرف أو أكثر). لا تغيّره، لو تغيّر يطلع الكل من حساباتهم. **لازم** |
-| `PUBLIC_URL` | رابط الخدمة نفسها، مثل `https://amigos-test.onrender.com` |
+| `PUBLIC_URL` | رابط الخدمة نفسها، مثل `https://amigos-games.onrender.com` |
 | `DISCORD_CLIENT_ID` | (اختياري) من Discord Developer Portal ← OAuth2 |
 | `DISCORD_CLIENT_SECRET` | (اختياري) من نفس المكان (سري، لا تشاركه) |
 | `ACCOUNT_LOGS` | (اختياري) Webhook يوصلك فيه كل حساب جديد |
 | `ALLOWED_ORIGINS` | (اختياري) لو الموقع على رابط ثاني غير الخدمة، حطه هنا |
 
 وفي Discord Developer Portal ← OAuth2 ← Redirects أضف:
-`https://amigos-test.onrender.com/api/discord/callback` (غيّر الرابط حسب اسم خدمتك)
+`https://amigos-games.onrender.com/api/discord/callback` (غيّر الرابط حسب اسم خدمتك)
 
 الجداول تنسوّى في القاعدة تلقائياً أول ما يشتغل السيرفر (ag_users, ag_rel, ag_msg).
 
@@ -99,3 +99,6 @@ Discord logs: configure the 14 webhook environment variables in Render (the 13 b
 - الرسائل الأقدم من ٩٠ يوم تنمسح تلقائياً عشان القاعدة ما تمتلي.
 - ما فيه "نسيت كلمة السر" بالإيميل (يحتاج خدمة إرسال إيميلات). اللي ربط ديسكورد يقدر يدخل فيه ويحط كلمة سر جديدة.
 - الكلمات الممنوعة في الأسماء في ملف `badwords.js`، تقدر تضيف عليها.
+
+### Detailed activity logs
+Uses existing optional Discord sign-in (DATABASE_URL, SESSION_SECRET, DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, PUBLIC_URL). Discord callback: PUBLIC_URL/api/discord/callback. Existing webhook variables remain unchanged. Device/browser are approximate. Game results are host-reported, not independently verified. Restrict log channels to authorized staff; delete old logs periodically. No passwords, emails, private messages or tokens are included in activity logs. Existing guest play remains available.
