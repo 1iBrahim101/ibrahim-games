@@ -6,8 +6,8 @@
 <meta property="og:type" content="website">
 <meta property="og:title" content="Amigo’s Games">
 <meta property="og:description" content="ألعاب جماعية مع الشباب من الجوال: المافيا، الجاسوس، خربشة، كذّبها وغيرها.">
-<meta property="og:image" content="https://ibrahimgames.onrender.com/og.png">
-<meta property="og:url" content="https://ibrahimgames.onrender.com/">
+<meta property="og:image" content="https://amigos-games.onrender.com/og.png">
+<meta property="og:url" content="https://amigos-games.onrender.com/">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="icon" href="icon-192.png" sizes="192x192" type="image/png">
@@ -22,7 +22,7 @@
 <script>/* Amigo’s Games: اتصال الغرف عن طريق سيرفر الموقع */
 (function(){
  // عنوان السيرفر: لو الصفحة مرفوعة على نفس السيرفر نستخدمه، وإلا نستخدم هذا
- const SERVER='https://ibrahim-games.onrender.com';
+ const SERVER='https://amigos-games.onrender.com';
  const base=((location.hostname.endsWith('.onrender.com')&&location.hostname!=='ibrahimgames.onrender.com')||location.hostname===new URL(SERVER).hostname||location.hostname==='localhost'||location.hostname.startsWith('192.168.')||location.hostname.startsWith('10.'))?location.origin:SERVER;
  const wsUrl=base.replace(/^http/,'ws')+'/ws';
  const readyFns=[];window.__srv={base,ready:false,onReady(f){if(window.__srv.ready)f();else readyFns.push(f)}};
