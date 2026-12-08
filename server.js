@@ -7,7 +7,7 @@ const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 
 const server = http.createServer((req, res) => {
   if ((req.url || '').startsWith('/health')) {
@@ -29,19 +29,32 @@ const server = http.createServer((req, res) => {
 const rooms = new Map();
 const MAX_MSG = 16 * 1024, MAX_ROOMS_PER_CLIENT = 16, MAX_PEERS = 32;
 
+const GRACE = 60000; // لو انقطع لاعب، نخلي مكانه محجوز دقيقة عشان يرجع
 function broadcast(name) {
   const room = rooms.get(name);
   if (!room) return;
   const list = [...room].map(([id, c]) => ({ id, p: c.p }));
   const msg = JSON.stringify({ t: 'peers', room: name, list });
-  for (const c of room.values()) if (c.ws.readyState === 1) c.ws.send(msg);
+  for (const c of room.values()) if (c.ws && c.ws.readyState === 1) c.ws.send(msg);
+}
+function drop(name, pid) {
+  const room = rooms.get(name);
+  if (!room || !room.has(pid)) return;
+  const c = room.get(pid);
+  if (c.timer) clearTimeout(c.timer);
+  room.delete(pid);
+  if (room.size === 0) rooms.delete(name); else broadcast(name);
 }
 function leave(ws, name) {
-  const room = rooms.get(name);
-  if (!room || !room.has(ws.pid)) return;
-  room.delete(ws.pid);
+  const c = rooms.get(name)?.get(ws.pid);
   ws.rooms.delete(name);
-  if (room.size === 0) rooms.delete(name); else broadcast(name);
+  if (c && c.ws === ws) drop(name, ws.pid);
+}
+function away(ws, name) {
+  const c = rooms.get(name)?.get(ws.pid);
+  if (!c || c.ws !== ws) return;
+  c.ws = null;
+  c.timer = setTimeout(() => drop(name, ws.pid), GRACE);
 }
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_MSG });
@@ -60,20 +73,29 @@ wss.on('connection', ws => {
       if (!ws.rooms.has(m.room) && ws.rooms.size >= MAX_ROOMS_PER_CLIENT) return;
       if (!rooms.has(m.room)) rooms.set(m.room, new Map());
       const room = rooms.get(m.room);
-      if (!room.has(ws.pid) && room.size >= MAX_PEERS) return;
-      room.set(ws.pid, { ws, p: (m.p && typeof m.p === 'object') ? m.p : {} });
+      const old = room.get(ws.pid);
+      if (!old && room.size >= MAX_PEERS) return;
+      if (old && old.timer) clearTimeout(old.timer);
+      if (old && old.ws && old.ws !== ws) { try { old.ws.rooms.delete(m.room); } catch {} }
+      const p = (m.p && typeof m.p === 'object' && Object.keys(m.p).length) ? m.p : (old ? old.p : {});
+      room.set(ws.pid, { ws, p });
       ws.rooms.add(m.room);
       broadcast(m.room);
     } else if (m.t === 'pres') {
       const c = rooms.get(m.room)?.get(ws.pid);
-      if (!c || !m.p || typeof m.p !== 'object') return;
+      if (!c || c.ws !== ws || !m.p || typeof m.p !== 'object') return;
       c.p = m.p;
       broadcast(m.room);
+    } else if (m.t === 'to') {
+      // رسالة خاصة للاعب واحد (مثل دوره السري)
+      const c = rooms.get(m.room)?.get(String(m.to));
+      if (!rooms.get(m.room)?.has(ws.pid)) return;
+      if (c && c.ws && c.ws.readyState === 1) c.ws.send(JSON.stringify({ t: 'priv', room: m.room, from: ws.pid, d: m.d }));
     } else if (m.t === 'leave') {
       leave(ws, m.room);
     }
   });
-  ws.on('close', () => { for (const name of [...ws.rooms]) leave(ws, name); });
+  ws.on('close', () => { for (const name of [...ws.rooms]) away(ws, name); });
 });
 
 // نتأكد إن الاتصالات حية
