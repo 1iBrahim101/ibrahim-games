@@ -16,6 +16,10 @@ const TOKEN_DAYS = 60, MSG_MAX = 500, MSG_KEEP_DAYS = 90;
 // المزايا المدفوعة: PAY_DEMO=1 يخلي زر الشراء يفتح المزايا بدون دفع حقيقي (للتجربة بس)
 const PRICE = Number(process.env.PREMIUM_PRICE || 19), PAY_DEMO = process.env.PAY_DEMO === '1';
 const fsP = require('fs'), pathP = require('path');
+// نسخة التيست (يتغيّر تلقائياً لـ false وقت بناء النسخة الأصلية): التحقق بخطوتين للتجربة بس
+const TEST_BUILD = false;
+const ADMINS = (process.env.ADMIN_USERS || '').split(',').map(s => s.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+let webpush = null; try { webpush = require('web-push'); } catch {}
 const premCache = {};
 function premBank(g) { if (!/^(quiz|diwan|bluff)$/.test(g)) return null; if (!premCache[g]) { try { premCache[g] = fsP.readFileSync(pathP.join(__dirname, 'premium', g + '.json')); } catch { return null; } } return premCache[g]; }
 
@@ -46,7 +50,28 @@ if (ENABLED) {
       'alter table ag_users add column if not exists s_online boolean not null default true',
       'alter table ag_users add column if not exists premium boolean not null default false',
       'alter table ag_users add column if not exists premium_at bigint',
+      'alter table ag_users add column if not exists xp integer not null default 0',
+      'alter table ag_users add column if not exists banned boolean not null default false',
+      'alter table ag_users add column if not exists ref_code text unique',
+      'alter table ag_users add column if not exists ref_by text',
+      'alter table ag_users add column if not exists ref_done boolean not null default false',
+      'alter table ag_users add column if not exists tfa_secret text',
+      'alter table ag_users add column if not exists tfa_on boolean not null default false',
+      'alter table ag_users add column if not exists tfa_codes text',
+      'alter table ag_users add column if not exists weak boolean not null default false',
+      'alter table ag_users add column if not exists preset text',
     ]) await pool.query(q);
+    await pool.query(`create table if not exists ag_play(id bigserial primary key, uid text not null references ag_users(id) on delete cascade, game text not null, res text not null, score integer not null default 0, xp integer not null default 0, np integer not null default 1, mates text, at bigint not null)`);
+    await pool.query('create index if not exists ag_play_u on ag_play(uid, id desc)');
+    await pool.query('create index if not exists ag_play_at on ag_play(at)');
+    await pool.query(`create table if not exists ag_ach(uid text not null references ag_users(id) on delete cascade, key text not null, at bigint not null, primary key(uid, key))`);
+    await pool.query(`create table if not exists ag_notif(id bigserial primary key, uid text not null references ag_users(id) on delete cascade, kind text not null, title text not null, body text, data text, at bigint not null, seen boolean not null default false)`);
+    await pool.query('create index if not exists ag_notif_u on ag_notif(uid, id desc)');
+    await pool.query(`create table if not exists ag_dev(uid text not null references ag_users(id) on delete cascade, dev text not null, ua text, at bigint not null, primary key(uid, dev))`);
+    await pool.query(`create table if not exists ag_push(ep text primary key, uid text not null references ag_users(id) on delete cascade, sub text not null, at bigint not null)`);
+    await pool.query(`create table if not exists ag_kv(k text primary key, v text not null)`);
+    await pool.query(`create table if not exists ag_reports(id bigserial primary key, kind text not null, data text not null, at bigint not null, done boolean not null default false)`);
+    await initPush();
     await pool.query(`create table if not exists ag_rel(uid text not null references ag_users(id) on delete cascade, oid text not null references ag_users(id) on delete cascade,
       kind text not null, at bigint not null, primary key(uid, oid))`);
     await pool.query(`create table if not exists ag_msg(id bigserial primary key, a text not null, b text not null, sender text not null, body text not null, at bigint not null, seen boolean not null default false)`);
@@ -92,12 +117,53 @@ function readSigned(tok, prefix) {
   if (sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return null;
   try { const d = JSON.parse(Buffer.from(body, 'base64url').toString()); return d.e > Date.now() ? d : null; } catch { return null; }
 }
-const hashPass = p => new Promise((ok, no) => { const salt = crypto.randomBytes(16); crypto.scrypt(p, salt, 32, (e, h) => e ? no(e) : ok('s1$' + salt.toString('base64') + '$' + h.toString('base64'))); });
+// كلمات السر: scrypt بتكلفة عالية (s2). القديمة (s1) تنترقى تلقائياً أول ما يدخل صاحبها
+const SC2 = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+const hashPass = p => new Promise((ok, no) => { const salt = crypto.randomBytes(16); crypto.scrypt(String(p), salt, 32, SC2, (e, h) => e ? no(e) : ok('s2$' + salt.toString('base64') + '$' + h.toString('base64'))); });
 const checkPass = (p, stored) => new Promise(ok => {
-  if (!stored || !stored.startsWith('s1$')) return ok(false);
-  const [, s, h] = stored.split('$'); const want = Buffer.from(h, 'base64');
-  crypto.scrypt(String(p), Buffer.from(s, 'base64'), 32, (e, got) => ok(!e && crypto.timingSafeEqual(got, want)));
+  if (!stored || !/^s[12]\$/.test(stored)) return ok(false);
+  const [v, s, h] = stored.split('$'); const want = Buffer.from(h, 'base64');
+  const cb = (e, got) => ok(!e && got.length === want.length && crypto.timingSafeEqual(got, want));
+  if (v === 's2') crypto.scrypt(String(p), Buffer.from(s, 'base64'), 32, SC2, cb); else crypto.scrypt(String(p), Buffer.from(s, 'base64'), 32, cb);
 });
+// شروط كلمة السر (نفسها اللي تطلع للاعب وهو يكتب)
+const COMMON = new Set(('123456789012 password1234 qwertyuiop12 iloveyou1234 admin1234567 welcome12345 football1234 monkey123456 abc123456789 password123! passw0rd1234 qwerty123456 1q2w3e4r5t6y zaq12wsxcde3 letmein12345 dragon123456 sunshine1234 princess1234 trustno11234 baseball1234 superman1234 asdfghjkl123 1qaz2wsx3edc qazwsxedc123 aa1234567890 p@ssw0rd1234 password@123 admin@123456 welcome@1234 changeme1234 '
+  + 'password qwerty abc123 letmein welcome admin iloveyou monkey dragon football baseball superman sunshine princess master shadow michael jordan hello freedom whatever trustno secret').split(' '));
+function passWhy(p, email, uname) {
+  p = String(p || '');
+  if (p.length < 12) return 'كلمة السر لازم تكون ١٢ خانة على الأقل';
+  if (p.length > 128) return 'كلمة السر طويلة مرة (الحد ١٢٨)';
+  if (!/[A-Z]/.test(p)) return 'كلمة السر لازم فيها حرف إنجليزي كبير';
+  if (!/[a-z]/.test(p)) return 'كلمة السر لازم فيها حرف إنجليزي صغير';
+  if (!/[0-9]/.test(p)) return 'كلمة السر لازم فيها رقم واحد على الأقل';
+  if (!/[^A-Za-z0-9]/.test(p)) return 'كلمة السر لازم فيها رمز خاص واحد على الأقل (مثل ! @ # ؟)';
+  const low = p.toLowerCase(), letters = low.replace(/[^a-z]/g, '');
+  if (COMMON.has(low) || COMMON.has(letters) || [...COMMON].some(c => c.length >= 6 && /^[a-z]+$/.test(c) && letters === c)) return 'كلمة السر هذي مشهورة ويسهل تخمينها، اختر غيرها';
+  if (/(.)\1{3,}/.test(p)) return 'لا تكرر نفس الحرف أكثر من ٣ مرات ورا بعض';
+  if (/(0123|1234|2345|3456|4567|5678|6789|abcd|bcde|qwer|asdf|zxcv)/.test(low) && letters.length + low.replace(/[^0-9]/g, '').length - 4 < 6) return 'كلمة السر فيها تسلسل سهل (مثل 1234 أو abcd)، صعّبها شوي';
+  const loc = String(email || '').toLowerCase().split('@')[0].replace(/[^a-z0-9]/g, '');
+  if (loc.length >= 4 && low.includes(loc)) return 'لا تحط إيميلك داخل كلمة السر';
+  const un = String(uname || '').toLowerCase();
+  if (un.length >= 4 && low.includes(un)) return 'لا تحط اليوزر حقك داخل كلمة السر';
+  return null;
+}
+/* ---------- التحقق بخطوتين (TOTP) ---------- */
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function b32enc(buf) { let bits = 0, val = 0, out = ''; for (const b of buf) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; } } if (bits > 0) out += B32[(val << (5 - bits)) & 31]; return out; }
+function b32dec(str) { let bits = 0, val = 0; const out = []; for (const c of String(str).toUpperCase().replace(/[^A-Z2-7]/g, '')) { val = (val << 5) | B32.indexOf(c); bits += 5; if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; } } return Buffer.from(out); }
+function totpAt(secret, ctr) {
+  const b = Buffer.alloc(8); b.writeUInt32BE(Math.floor(ctr / 2 ** 32), 0); b.writeUInt32BE(ctr >>> 0, 4);
+  const h = crypto.createHmac('sha1', b32dec(secret)).update(b).digest(); const o = h[19] & 15;
+  return String(((h.readUInt32BE(o) & 0x7fffffff) % 1e6)).padStart(6, '0');
+}
+const usedCtr = new Map();
+function totpOk(uid, secret, code) {
+  code = String(code || '').replace(/\s/g, ''); if (!/^\d{6}$/.test(code)) return false;
+  const now = Math.floor(Date.now() / 30000);
+  for (const d of [0, -1, 1]) { const c = now + d; if (totpAt(secret, c) === code) { if (usedCtr.get(uid) >= c) return false; usedCtr.set(uid, c); return true; } }
+  return false;
+}
+const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 
 const EMAIL = /^[^\s@<>()]{1,64}@[^\s@<>()]{1,180}\.[a-z]{2,24}$/i;
 const UNAME = /^(?=.*[a-z])[a-z0-9_.]{4,10}$/;
@@ -114,21 +180,28 @@ function checkUname(v) {
 }
 function checkDisplay(v) { if (!v) return 'اكتب اسمك الظاهر'; if (isBadName(v)) return 'اختر اسم ثاني (فيه كلمة ما تنفع)'; return null; }
 
-let RT = { push() {}, isOnline: () => false, shareRoom: () => false };
+let RT = { push() {}, isOnline: () => false, shareRoom: () => false, inGame: () => false, stats: () => ({}) };
 function setRealtime(rt) { RT = rt; }
 
 function avatarOf(u, base) {
   if (u.av_kind === 'upload' && u.av_data) return base + '/api/avatar/' + u.id + '?v=' + u.av_v;
+  if (u.av_kind === 'preset' && /^a\d{1,2}$/.test(u.preset || '')) return base + '/avatars/' + u.preset + '.svg';
   if (u.av_kind === 'discord' && u.discord_av) return u.discord_av;
   return null;
 }
 // اللي يشوفه الكل
-const card = (u, base) => ({ id: u.id, username: u.uname, display: u.display, avatar: avatarOf(u, base) });
+// المستويات: المستوى ٢ عند ١٠٠ نقطة خبرة، ٣ عند ٣٠٠، ٤ عند ٦٠٠ … (كل مستوى يحتاج ١٠٠ أكثر من اللي قبله)
+const levelOf = xp => Math.max(1, Math.floor((1 + Math.sqrt(1 + 8 * Math.max(0, xp || 0) / 100)) / 2));
+const xpAt = l => 50 * l * (l - 1);
+const card = (u, base) => ({ id: u.id, username: u.uname, display: u.display, avatar: avatarOf(u, base), lvl: levelOf(u.xp) });
+const isAdmin = u => !!(u && u.uname && ADMINS.includes(u.uname));
 // اللي يشوفه صاحب الحساب
 function mine(u, base) {
   return { ...card(u, base), email: u.email, avKind: u.av_kind, hasPass: !!u.pass, setup: !!u.setup,
     discord: u.discord_id ? { name: u.discord_name, avatar: u.discord_av || null } : null,
-    settings: { add: u.s_add, msg: u.s_msg, online: u.s_online }, premium: !!u.premium };
+    settings: { add: u.s_add, msg: u.s_msg, online: u.s_online }, premium: !!u.premium,
+    xp: u.xp || 0, level: levelOf(u.xp), lvlAt: xpAt(levelOf(u.xp)), lvlNext: xpAt(levelOf(u.xp) + 1), refCode: u.ref_code || null,
+    weak: !!u.weak, admin: isAdmin(u) || undefined, preset: u.preset || null, ...(TEST_BUILD ? { tfa: !!u.tfa_on } : {}) };
 }
 const showOnline = (u, rel) => rel === 'friend' && u.s_online && RT.isOnline(u.id);
 
@@ -151,7 +224,7 @@ function baseOf(req) {
 }
 async function verify(tok) {
   const d = readSigned(String(tok || ''), 't.'); if (!d) return null;
-  const u = await byId(d.u); if (!u || (u.tv || 0) !== (d.v || 0)) return null;
+  const u = await byId(d.u); if (!u || u.banned || (u.tv || 0) !== (d.v || 0)) return null;
   u._exp = d.e; return u;
 }
 const authed = req => verify(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
@@ -180,20 +253,198 @@ async function rules(me, them, src) {
   return { rel, canAdd, addWhy, canMsg, msgWhy, online: !blockedMe && showOnline(them, r1) };
 }
 async function counts(uid) {
-  const [m, r] = await Promise.all([
+  const [m, r, n] = await Promise.all([
     one('select count(*)::int n from ag_msg where (a=$1 or b=$1) and sender<>$1 and not seen', [uid]),
     one("select count(*)::int n from ag_rel where uid=$1 and kind='in'", [uid]),
+    one('select count(*)::int n from ag_notif where uid=$1 and not seen', [uid]),
   ]);
-  return { unread: m.n, requests: r.n };
+  return { unread: m.n, requests: r.n, notifs: n.n };
 }
+/* ================= الإشعارات ================= */
+let VAPID = null;
+async function initPush() {
+  if (!webpush) return;
+  let pub = process.env.VAPID_PUBLIC_KEY, priv = process.env.VAPID_PRIVATE_KEY;
+  if (!pub || !priv) {
+    const row = await one("select v from ag_kv where k='vapid'");
+    if (row) ({ pub, priv } = JSON.parse(row.v));
+    else { const k = webpush.generateVAPIDKeys(); pub = k.publicKey; priv = k.privateKey; await q("insert into ag_kv(k,v) values('vapid',$1) on conflict do nothing", [JSON.stringify({ pub, priv })]); }
+  }
+  webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:admin@amigos-games.app', pub, priv); VAPID = pub;
+}
+async function pushDevice(uid, payload) {
+  if (!VAPID) return;
+  try {
+    const subs = await q('select ep, sub from ag_push where uid=$1', [uid]);
+    for (const s of subs) webpush.sendNotification(JSON.parse(s.sub), JSON.stringify(payload), { TTL: 3600, urgency: 'normal' }).catch(e => { if (e.statusCode === 404 || e.statusCode === 410) q('delete from ag_push where ep=$1', [s.ep]).catch(() => {}); });
+  } catch {}
+}
+// إشعار داخل الموقع (+ على الجهاز لو مو فاتح الموقع)
+async function notify(uid, kind, title, body, data, opt = {}) {
+  try {
+    const n = await one('insert into ag_notif(uid,kind,title,body,data,at) values($1,$2,$3,$4,$5,$6) returning id,at', [uid, kind, String(title).slice(0, 120), String(body || '').slice(0, 300), data ? JSON.stringify(data) : null, Date.now()]);
+    RT.push(uid, { ev: 'notif', n: { id: Number(n.id), kind, title, body, data: data || null, at: Number(n.at), seen: false } });
+    if (opt.push !== false && !RT.isOnline(uid)) pushDevice(uid, { title, body, url: (data && data.url) || '/' });
+    q('delete from ag_notif where uid=$1 and id < (select coalesce(min(id),0) from (select id from ag_notif where uid=$1 order by id desc limit 100) t)', [uid]).catch(() => {});
+  } catch (e) { console.error('notify', e.message); }
+}
+// تنبيه على الجهاز بس (للرسائل والدعوات) لو صاحب الحساب مو متصل
+const pushIfOffline = (uid, title, body, url) => { if (!RT.isOnline(uid)) pushDevice(uid, { title, body, url: url || '/' }); };
+
+/* ================= التقدّم: الخبرة والإنجازات ================= */
+const GAMES = { mafia: 'المافيا', under: 'المندس', spy: 'الجاسوس', whof: 'مين فينا؟', sketch: 'خربشة', bluff: 'كذّبها', letters: 'حروف', phone: 'تلفون خربان', quiz: 'تحدي الأسئلة', chess: 'شطرنج', diwan: 'سين جيم', codes: 'كودنيمز' };
+const SOLO_OK = new Set(['chess', 'diwan']); // تنلعب على جهاز واحد بدون غرفة
+const ACH = [
+  ['first', '🎮', 'أول لعبة', 'العب أول لعبة', s => s.total >= 1],
+  ['p10', '🕹️', 'لاعب نشيط', 'العب ١٠ ألعاب', s => s.total >= 10],
+  ['p50', '🔥', 'مدمن ألعاب', 'العب ٥٠ لعبة', s => s.total >= 50],
+  ['p200', '💎', 'أسطورة الديوانية', 'العب ٢٠٠ لعبة', s => s.total >= 200],
+  ['w1', '🏆', 'أول فوز', 'افز بأول لعبة', s => s.wins >= 1],
+  ['w10', '🥇', 'فوّاز', 'افز ١٠ مرات', s => s.wins >= 10],
+  ['w50', '👑', 'ما ينغلب', 'افز ٥٠ مرة', s => s.wins >= 50],
+  ['maf10', '🕶️', 'زعيم العصابة', 'افز ١٠ مرات في المافيا', s => s.w('mafia') >= 10],
+  ['spy5', '🕵️', 'عين الصقر', 'افز ٥ مرات في الجاسوس', s => s.w('spy') >= 5],
+  ['und5', '🎭', 'ما ينكشف', 'افز ٥ مرات في المندس', s => s.w('under') >= 5],
+  ['sk5', '🎨', 'رسّام الشلة', 'افز ٥ مرات في خربشة', s => s.w('sketch') >= 5],
+  ['qz5', '🧠', 'العبقري', 'افز ٥ مرات في تحدي الأسئلة', s => s.w('quiz') >= 5],
+  ['bl5', '🤥', 'أشطر كذّاب', 'افز ٥ مرات في كذّبها', s => s.w('bluff') >= 5],
+  ['ch5', '♞', 'كش ملك', 'افز ٥ مرات في الشطرنج', s => s.w('chess') >= 5],
+  ['cd5', '🔤', 'فك الشفرة', 'افز ٥ مرات في كودنيمز', s => s.w('codes') >= 5],
+  ['all8', '🌍', 'جرّب كل شي', 'العب ٨ ألعاب مختلفة', s => s.kinds >= 8],
+  ['big10', '🎉', 'الجمعة الكبيرة', 'العب في غرفة فيها ١٠ لاعبين أو أكثر', s => s.big >= 1],
+  ['night', '🌙', 'سهران', 'العب بعد ١٢ الليل', s => s.night >= 1],
+  ['l5', '⭐', 'المستوى ٥', 'وصّل المستوى ٥', s => s.level >= 5],
+  ['l10', '🌟', 'المستوى ١٠', 'وصّل المستوى ١٠', s => s.level >= 10],
+  ['fr5', '🤝', 'اجتماعي', 'صير عندك ٥ أصدقاء', s => s.friends >= 5],
+  ['ref1', '🎁', 'جبت صديق', 'صديق يسجّل بكود دعوتك', s => s.refs >= 1],
+  ['ref5', '📣', 'السفير', '٥ أصدقاء يسجلون بكود دعوتك', s => s.refs >= 5],
+];
+async function statsOf(u) {
+  const [rows, big, night, fr, refs] = await Promise.all([
+    q("select game, count(*)::int p, sum(case when res='win' then 1 else 0 end)::int w from ag_play where uid=$1 group by game", [u.id]),
+    one('select count(*)::int n from ag_play where uid=$1 and np>=10', [u.id]),
+    one("select count(*)::int n from ag_play where uid=$1 and extract(hour from to_timestamp(at/1000) at time zone 'Asia/Riyadh') < 5", [u.id]),
+    one("select count(*)::int n from ag_rel where uid=$1 and kind='friend'", [u.id]),
+    one('select count(*)::int n from ag_users where ref_by=$1 and ref_done', [u.id]),
+  ]);
+  const by = {}; let total = 0, wins = 0; for (const r of rows) { by[r.game] = { p: r.p, w: r.w }; total += r.p; wins += r.w; }
+  return { by, total, wins, kinds: rows.length, big: big.n, night: night.n, friends: fr.n, refs: refs.n, level: levelOf(u.xp), w: g => (by[g] || {}).w || 0 };
+}
+async function checkAch(u) {
+  const st = await statsOf(u), have = new Set((await q('select key from ag_ach where uid=$1', [u.id])).map(r => r.key)), got = [];
+  for (const [k, ic, t, d, fn] of ACH) if (!have.has(k) && fn(st)) {
+    await q('insert into ag_ach(uid,key,at) values($1,$2,$3) on conflict do nothing', [u.id, k, Date.now()]);
+    got.push({ k, ic, t, d }); notify(u.id, 'ach', ic + ' إنجاز جديد: ' + t, d, { ach: k }, { push: false });
+  }
+  return got;
+}
+async function addXp(u, n) {
+  if (!n) return u;
+  const before = levelOf(u.xp), nu = await one('update ag_users set xp=xp+$2 where id=$1 returning *', [u.id, n]);
+  const after = levelOf(nu.xp); if (after > before) notify(u.id, 'level', '⬆️ وصلت المستوى ' + after + '!', 'كفو! كمّل لعب عشان توصل للمستوى ' + (after + 1), { level: after }, { push: false });
+  return nu;
+}
+const DAY_CAP = 800;
 async function friendIds(uid) { return (await q("select oid from ag_rel where uid=$1 and kind='friend'", [uid])).map(r => r.oid); }
+
+/* ---------- قفل مؤقت بعد محاولات دخول غلط (يتصاعد) ---------- */
+const fails = new Map();
+const lockKey = l => String(l || '').toLowerCase().slice(0, 130);
+function lockLeft(l) { const f = fails.get(lockKey(l)); if (!f || f.until <= Date.now()) return ''; const m = Math.ceil((f.until - Date.now()) / 60e3); return m <= 1 ? 'دقيقة' : m + ' دقايق'; }
+function lockFail(l) { const k = lockKey(l); if (!k) return; const f = fails.get(k) || { n: 0, until: 0 }; f.n++; f.at = Date.now(); if (f.n >= 5) f.until = Date.now() + Math.min(30 * 60e3, 60e3 * 2 ** (f.n - 5)); fails.set(k, f); }
+function lockClear(l) { fails.delete(lockKey(l)); }
+setInterval(() => { const n = Date.now(); for (const [k, f] of fails) if (n - f.at > 24 * 3600e3) fails.delete(k); }, 3600e3).unref();
+// جهاز جديد؟ نرسل تنبيه لصاحب الحساب
+async function rememberDevice(u, dev, req, alert) {
+  try {
+    dev = String(dev || ''); if (!/^[a-z0-9]{8,40}$/.test(dev)) return;
+    const ua = String(req.headers['user-agent'] || '').slice(0, 160);
+    const had = await one('select count(*)::int n from ag_dev where uid=$1', [u.id]), ex = await one('select 1 from ag_dev where uid=$1 and dev=$2', [u.id, dev]);
+    await q('insert into ag_dev(uid,dev,ua,at) values($1,$2,$3,$4) on conflict(uid,dev) do update set at=$4, ua=$3', [u.id, dev, ua, Date.now()]);
+    if (alert && !ex && had.n > 0) {
+      const what = /iPhone|iPad/.test(ua) ? 'آيفون' : /Android/.test(ua) ? 'أندرويد' : /Windows/.test(ua) ? 'ويندوز' : /Mac/.test(ua) ? 'ماك' : 'جهاز';
+      notify(u.id, 'device', '🔔 دخول من جهاز جديد', 'أحد دخل حسابك من ' + what + '. لو ما كنت أنت، غيّر كلمة السر واضغط «اطلع من كل الأجهزة».', { dev: true });
+    }
+    await q('delete from ag_dev where uid=$1 and dev in (select dev from ag_dev where uid=$1 order by at desc offset 20)', [u.id]);
+  } catch (e) { console.error('dev', e.message); }
+}
+async function tfaCheck(u, code) {
+  code = String(code || '').trim().toUpperCase();
+  if (/^\d{6}$/.test(code.replace(/\s/g, ''))) return totpOk(u.id, u.tfa_secret, code);
+  // كود احتياطي (يستخدم مرة وحدة)
+  let list = []; try { list = JSON.parse(u.tfa_codes || '[]'); } catch {}
+  const h = sha(code.replace(/[^A-Z0-9]/g, '').replace(/(.{5})/, '$1-')); const i = list.indexOf(h);
+  if (i < 0) return false; list.splice(i, 1); await update(u.id, { tfa_codes: JSON.stringify(list) });
+  notify(u.id, 'security', '🔑 استخدمت كود احتياطي', 'باقي عندك ' + list.length + ' أكواد احتياطية.'); return true;
+}
+async function newRefCode() { for (let i = 0; i < 20; i++) { const c = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6); if (c.length === 6 && !/[O0I1]/.test(c) && !(await one('select 1 from ag_users where ref_code=$1', [c]))) return c; } return newId().slice(0, 8).toUpperCase(); }
+// مكافأة كود الدعوة: اللي دعا ياخذ ١٥٠ خبرة (وفي التيست بعد ٣ أصدقاء تنفتح المزايا)، والجديد ياخذ ٥٠
+async function refReward(nu) {
+  const inviter = await byId(nu.ref_by); nu = await update(nu.id, { ref_done: true });
+  if (!inviter || inviter.banned) return nu;
+  nu = await addXp(nu, 50);
+  let iv = await addXp(inviter, 150);
+  const n = (await one('select count(*)::int n from ag_users where ref_by=$1 and ref_done', [inviter.id])).n;
+  notify(inviter.id, 'ref', '🎁 صديقك سجّل بكودك!', nu.display + ' سجّل بكود دعوتك وأخذت ١٥٠ خبرة' + (TEST_BUILD && !iv.premium ? ` (${Math.min(n, 3)}/٣ لفتح كل الأقسام)` : ''));
+  if (TEST_BUILD && n >= 3 && !iv.premium) { iv = await update(inviter.id, { premium: true, premium_at: Date.now() }); notify(inviter.id, 'ref', '⭐ انفتحت كل الأقسام!', 'دعيت ٣ أصدقاء، وصار حسابك مميز. شكراً لك!'); }
+  checkAch(iv).catch(() => {});
+  return nu;
+}
+/* ---------- لوحة الإدارة (لليوزرات اللي في ADMIN_USERS) ---------- */
+async function admin(req, res, url, me, base) {
+  if (!isAdmin(me)) return fail(res, 403, 'ما عندك صلاحية');
+  const p = url.pathname, M = req.method;
+  if (limited('adm:' + me.id, 120, 60e3)) return fail(res, 429, 'شوي شوي');
+  if (p === '/api/admin/stats' && M === 'GET') {
+    const now = Date.now(), D = 864e5;
+    const [u, nd, nw, pr, bn, pd, pw, byg, rp, dau] = await Promise.all([
+      one('select count(*)::int n from ag_users where setup'), one('select count(*)::int n from ag_users where created > $1', [now - D]), one('select count(*)::int n from ag_users where created > $1', [now - 7 * D]),
+      one('select count(*)::int n from ag_users where premium'), one('select count(*)::int n from ag_users where banned'),
+      one('select count(*)::int n from ag_play where at > $1', [now - D]), one('select count(*)::int n from ag_play where at > $1', [now - 7 * D]),
+      q('select game, count(*)::int n from ag_play where at > $1 group by game order by n desc', [now - 7 * D]),
+      one('select count(*)::int n from ag_reports where not done'), one('select count(distinct uid)::int n from ag_play where at > $1', [now - D]),
+    ]);
+    return send(res, 200, { users: u.n, newDay: nd.n, newWeek: nw.n, premium: pr.n, banned: bn.n, playsDay: pd.n, playsWeek: pw.n, activeDay: dau.n, byGame: byg.map(r => ({ game: GAMES[r.game] || r.game, n: r.n })), reports: rp.n, live: RT.stats() });
+  }
+  if (p === '/api/admin/users' && M === 'GET') {
+    const s = String(url.searchParams.get('q') || '').trim().toLowerCase().replace(/^@/, '').slice(0, 60);
+    const rows = await q(`select * from ag_users where setup ${s ? "and (uname like $1 or lower(display) like $1 or email like $1)" : ''} order by created desc limit 40`, s ? ['%' + s.replace(/[%_\\]/g, '') + '%'] : []);
+    return send(res, 200, { list: rows.map(u => ({ ...card(u, base), email: u.email, created: Number(u.created), banned: u.banned, premium: u.premium, xp: u.xp, online: RT.isOnline(u.id), admin: isAdmin(u) })) });
+  }
+  if (p === '/api/admin/user' && M === 'POST') {
+    const d = await body(req, 2000), u = await byId(String(d.id || '')); if (!u) return fail(res, 404, 'ما لقينا اللاعب');
+    if (isAdmin(u) && d.action === 'ban') return fail(res, 400, 'ما تقدر توقف أدمن');
+    const A = { ban: { banned: true, tv: (u.tv || 0) + 1 }, unban: { banned: false }, premium: { premium: true, premium_at: Date.now() }, unpremium: { premium: false }, logout: { tv: (u.tv || 0) + 1 } }[d.action];
+    if (!A) return fail(res, 400, 'إجراء غلط');
+    const nu = await update(u.id, A);
+    log('ACCOUNT_LOGS', 'إجراء إداري', { 'الأدمن': me.uname, 'اللاعب': u.uname || u.id, 'الإجراء': d.action });
+    if (d.action === 'ban') RT.push(u.id, { ev: 'banned' });
+    return send(res, 200, { ok: true, user: { ...card(nu, base), banned: nu.banned, premium: nu.premium } });
+  }
+  if (p === '/api/admin/broadcast' && M === 'POST') {
+    const d = await body(req, 3000), t = cleanText(String(d.title || '').trim().slice(0, 80)), b = cleanText(String(d.body || '').trim().slice(0, 280));
+    if (!t) return fail(res, 400, 'اكتب عنوان');
+    if (limited('bc:' + me.id, 3, 3600e3)) return fail(res, 429, 'أرسلت إعلانات كثير، جرب بعد ساعة');
+    const ids = (await q('select id from ag_users where setup and not banned')).map(r => r.id);
+    for (const id of ids) await notify(id, 'news', '📢 ' + t, b, null);
+    log('ACCOUNT_LOGS', 'إعلان من الإدارة', { 'الأدمن': me.uname, 'العنوان': t });
+    return send(res, 200, { ok: true, n: ids.length });
+  }
+  if (p === '/api/admin/reports' && M === 'GET') {
+    const rows = await q('select * from ag_reports order by done asc, id desc limit 60');
+    return send(res, 200, { list: rows.map(r => ({ id: Number(r.id), kind: r.kind, data: JSON.parse(r.data), at: Number(r.at), done: r.done })) });
+  }
+  if (p === '/api/admin/report-done' && M === 'POST') { const d = await body(req, 500); await q('update ag_reports set done=true where id=$1', [Number(d.id) || 0]); return send(res, 200, { ok: true }); }
+  return fail(res, 404, 'not found');
+}
+async function saveReport(kind, data) { try { if (!(await getReady())) return; await q('insert into ag_reports(kind,data,at) values($1,$2,$3)', [kind, JSON.stringify(data), Date.now()]); await q('delete from ag_reports where id < (select coalesce(min(id),0) from (select id from ag_reports order by id desc limit 500) t)'); } catch {} }
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://x'); const p = url.pathname;
   if (!p.startsWith('/api/')) return false;
   if (req.method === 'OPTIONS') { res.writeHead(204, CORS); res.end(); return true; }
   const ok = await getReady();
-  if (p === '/api/config') return send(res, 200, { accounts: ok, discord: ok && !!(DC_ID && DC_SECRET), premium: { price: PRICE, currency: 'SAR', demo: PAY_DEMO, on: ok && PAY_DEMO } });
+  if (p === '/api/config') return send(res, 200, { accounts: ok, tfa: TEST_BUILD, push: !!VAPID, discord: ok && !!(DC_ID && DC_SECRET), premium: { price: PRICE, currency: 'SAR', demo: PAY_DEMO, on: ok && PAY_DEMO } });
   if (!ok) return fail(res, 503, 'الحسابات مو شغالة الحين');
   const base = baseOf(req), ip = ipOf(req), M = req.method;
   try {
@@ -203,18 +454,40 @@ async function handle(req, res) {
       const d = await body(req, 4000);
       const email = String(d.email || '').trim().toLowerCase(), pass = String(d.password || '');
       if (!EMAIL.test(email) || email.length > 120) return fail(res, 400, 'اكتب إيميل صحيح');
-      if (pass.length < 8 || pass.length > 72) return fail(res, 400, 'كلمة السر لازم تكون ٨ أحرف أو أكثر');
+      const pw = passWhy(pass, email); if (pw) return fail(res, 400, pw);
       if (await byEmail(email)) return fail(res, 409, 'هذا الإيميل مسجّل، سجّل دخول بدال');
-      const u = await insert({ id: newId(), email, pass: await hashPass(pass), created: Date.now() });
+      let refBy = null; const rc = String(d.ref || '').trim().toUpperCase();
+      if (rc) { if (!/^[A-Z0-9]{4,10}$/.test(rc)) return fail(res, 400, 'كود الدعوة غلط'); const r = await one('select id from ag_users where ref_code=$1', [rc]); if (!r) return fail(res, 400, 'ما لقينا كود الدعوة هذا'); refBy = r.id; }
+      const u = await insert({ id: newId(), email, pass: await hashPass(pass), created: Date.now(), ref_by: refBy });
+      await rememberDevice(u, d.dev, req, false);
       return send(res, 200, { token: makeToken(u), user: mine(u, base) });
     }
     if (p === '/api/login' && M === 'POST') {
       const d = await body(req, 4000);
       const login = String(d.login || d.email || d.username || '').trim().toLowerCase().replace(/^@/, '');
       if (limited('login:' + ip, 15, 600e3) || limited('loginu:' + login, 8, 600e3)) return fail(res, 429, 'كثرت المحاولات، جرب بعد ١٠ دقايق');
-      const u = login && (login.includes('@') ? await byEmail(login) : await byName(login));
-      if (!u || !(await checkPass(String(d.password || ''), u.pass))) return fail(res, 401, 'الإيميل أو كلمة السر غلط');
+      const lk = lockLeft(login); if (lk) return fail(res, 429, 'الحساب مقفول مؤقتاً بسبب محاولات غلط كثير. جرب بعد ' + lk);
+      const pass = String(d.password || '');
+      let u = login && (login.includes('@') ? await byEmail(login) : await byName(login));
+      if (!u || !(await checkPass(pass, u.pass))) { lockFail(login); return fail(res, 401, 'الإيميل أو كلمة السر غلط'); }
+      lockClear(login);
+      if (u.banned) return fail(res, 403, 'حسابك موقوف. تواصل مع الإدارة لو تشوف إن فيه غلط');
+      // ترقية التشفير القديم + نعلّم الحساب لو كلمة السر ما تطابق الشروط الجديدة
+      const weak = !!passWhy(pass, u.email, u.uname);
+      if (!u.pass.startsWith('s2$') || weak !== !!u.weak) u = await update(u.id, { ...(!u.pass.startsWith('s2$') ? { pass: await hashPass(pass) } : {}), weak });
+      if (TEST_BUILD && u.tfa_on) { const b = b64u(JSON.stringify({ u: u.id, e: Date.now() + 300e3, d: String(d.dev || '').slice(0, 40) })); return send(res, 200, { need2fa: true, ticket: b + '.' + sign('f.' + b) }); }
+      await rememberDevice(u, d.dev, req, true);
       return send(res, 200, { token: makeToken(u), user: mine(u, base) });
+    }
+    if (p === '/api/login/2fa' && M === 'POST') {
+      if (!TEST_BUILD) return fail(res, 404, 'not found');
+      const d = await body(req, 2000); const t = readSigned(String(d.ticket || ''), 'f.');
+      if (!t) return fail(res, 401, 'انتهت المهلة، سجّل دخول من جديد');
+      if (limited('2fa:' + t.u, 6, 600e3)) return fail(res, 429, 'كثرت المحاولات، جرب بعد ١٠ دقايق');
+      const u = await byId(t.u); if (!u || !u.tfa_on || u.banned) return fail(res, 401, 'سجّل دخول من جديد');
+      if (!(await tfaCheck(u, d.code))) return fail(res, 401, 'الكود غلط');
+      await rememberDevice(u, t.d, req, true);
+      return send(res, 200, { token: makeToken(u), user: mine(await byId(u.id), base) });
     }
     if (p === '/api/check-username' && M === 'GET') {
       if (limited('chk:' + ip, 60, 60e3)) return fail(res, 429, 'شوي شوي');
@@ -237,7 +510,7 @@ async function handle(req, res) {
     if (!me) return fail(res, 401, 'سجّل دخول من جديد');
 
     if (p === '/api/me' && M === 'GET') {
-      const c = me.setup ? await counts(me.id) : { unread: 0, requests: 0 };
+      const c = me.setup ? await counts(me.id) : { unread: 0, requests: 0, notifs: 0 };
       return send(res, 200, { user: mine(me, base), ...c, ...(me._exp - Date.now() < 30 * 864e5 ? { token: makeToken(me) } : {}) });
     }
     if ((p === '/api/me' && M === 'PATCH') || (p === '/api/profile' && M === 'POST')) {
@@ -252,6 +525,7 @@ async function handle(req, res) {
         const a = d.avatar;
         if (a === null) { patch.av_kind = 'none'; patch.av_data = null; }
         else if (a === 'discord') { if (!me.discord_av) return fail(res, 400, 'حسابك في الديسكورد ما فيه صورة'); patch.av_kind = 'discord'; }
+        else if (typeof a === 'string' && /^preset:a([1-9]|1[0-9]|20)$/.test(a)) { patch.av_kind = 'preset'; patch.preset = a.slice(7); }
         else if (a !== undefined) {
           const m = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(a));
           if (!m || m[2].length > 360000) return fail(res, 400, 'الصورة كبيرة أو نوعها غلط');
@@ -267,18 +541,22 @@ async function handle(req, res) {
       if (d.email != null && String(d.email).trim().toLowerCase() !== me.email) {
         const e = String(d.email).trim().toLowerCase();
         if (!EMAIL.test(e)) return fail(res, 400, 'اكتب إيميل صحيح');
-        if (me.pass && !(await checkPass(String(d.oldPassword || ''), me.pass))) return fail(res, 401, 'اكتب كلمة السر الحالية عشان تغيّر الإيميل');
+        if (!me.pass) return fail(res, 400, 'حط كلمة سر لحسابك أول عشان تغيّر الإيميل');
+        if (!(await checkPass(String(d.oldPassword || ''), me.pass))) return fail(res, 401, 'اكتب كلمة السر الحالية عشان تغيّر الإيميل');
         if (await byEmail(e)) return fail(res, 409, 'هذا الإيميل مسجّل بحساب ثاني');
         patch.email = e;
       }
       if (d.newPassword != null) {
         const np = String(d.newPassword);
-        if (np.length < 8 || np.length > 72) return fail(res, 400, 'كلمة السر لازم تكون ٨ أحرف أو أكثر');
+        const pw = passWhy(np, patch.email || me.email, patch.uname || me.uname); if (pw) return fail(res, 400, pw);
         if (me.pass && !(await checkPass(String(d.oldPassword || ''), me.pass))) return fail(res, 401, 'كلمة السر الحالية غلط');
-        patch.pass = await hashPass(np); patch.tv = (me.tv || 0) + 1;
+        if (me.pass && (await checkPass(np, me.pass))) return fail(res, 400, 'اختر كلمة سر جديدة غير الحالية');
+        patch.pass = await hashPass(np); patch.tv = (me.tv || 0) + 1; patch.weak = false;
       }
       if (setupNow && !me.setup) patch.setup = true;
-      const nu = await update(me.id, patch);
+      if (setupNow && !me.ref_code) patch.ref_code = await newRefCode();
+      let nu = await update(me.id, patch);
+      if (setupNow && !me.setup && nu.ref_by && !nu.ref_done) nu = await refReward(nu);
       if (setupNow && !me.setup) log('ACCOUNT_LOGS', 'حساب جديد', { 'اليوزر': nu.uname, 'الاسم': nu.display, 'الطريقة': me.discord_id ? 'ديسكورد' : 'إيميل' });
       if ('s_online' in patch && patch.s_online !== me.s_online) for (const f of await friendIds(me.id)) RT.push(f, { ev: 'online', id: me.id, on: patch.s_online && RT.isOnline(me.id) });
       return send(res, 200, { user: mine(nu, base), ...(patch.tv ? { token: makeToken(nu) } : {}) });
@@ -299,6 +577,95 @@ async function handle(req, res) {
       const nu = await update(me.id, { discord_id: null, discord_name: null, discord_av: null, ...(me.av_kind === 'discord' ? { av_kind: 'none' } : {}) });
       return send(res, 200, { user: mine(nu, base) });
     }
+    /* ---------- التحقق بخطوتين (التيست) ---------- */
+    if (p.startsWith('/api/2fa/')) {
+      if (!TEST_BUILD) return fail(res, 404, 'not found');
+      if (limited('2fas:' + me.id, 12, 600e3)) return fail(res, 429, 'شوي شوي… جرب بعد دقايق');
+      const d = await body(req, 2000);
+      if (p === '/api/2fa/setup' && M === 'POST') {
+        if (me.tfa_on) return fail(res, 400, 'التحقق بخطوتين مفعّل من قبل');
+        if (me.pass && !(await checkPass(String(d.password || ''), me.pass))) return fail(res, 401, 'كلمة السر غلط');
+        const sec = b32enc(crypto.randomBytes(20)); await update(me.id, { tfa_secret: sec });
+        const label = encodeURIComponent('Amigo’s Games:' + (me.uname || me.email || 'player'));
+        return send(res, 200, { secret: sec, uri: `otpauth://totp/${label}?secret=${sec}&issuer=${encodeURIComponent('Amigo’s Games')}&digits=6&period=30` });
+      }
+      if (p === '/api/2fa/enable' && M === 'POST') {
+        if (me.tfa_on || !me.tfa_secret) return fail(res, 400, 'ابدأ التفعيل من جديد');
+        if (!totpOk(me.id, me.tfa_secret, d.code)) return fail(res, 400, 'الكود غلط، تأكد من الوقت في جوالك وجرب الكود الجديد');
+        const codes = Array.from({ length: 8 }, () => crypto.randomBytes(5).toString('hex').toUpperCase().replace(/(.{5})/, '$1-'));
+        const nu = await update(me.id, { tfa_on: true, tfa_codes: JSON.stringify(codes.map(sha)), tv: (me.tv || 0) + 1 });
+        notify(me.id, 'security', '🔐 فعّلت التحقق بخطوتين', 'حسابك صار أأمن. احفظ الأكواد الاحتياطية بمكان آمن.');
+        return send(res, 200, { user: mine(nu, base), codes, token: makeToken(nu) });
+      }
+      if (p === '/api/2fa/disable' && M === 'POST') {
+        if (!me.tfa_on) return fail(res, 400, 'التحقق بخطوتين مو مفعّل');
+        if (me.pass && !(await checkPass(String(d.password || ''), me.pass))) return fail(res, 401, 'كلمة السر غلط');
+        if (!(await tfaCheck(me, d.code))) return fail(res, 401, 'الكود غلط');
+        const nu = await update(me.id, { tfa_on: false, tfa_secret: null, tfa_codes: null });
+        notify(me.id, 'security', '⚠️ وقّفت التحقق بخطوتين', 'لو ما كنت أنت، غيّر كلمة السر على طول.');
+        return send(res, 200, { user: mine(nu, base) });
+      }
+      return fail(res, 404, 'not found');
+    }
+
+    /* ---------- الإشعارات ---------- */
+    if (p === '/api/notifs' && M === 'GET') {
+      const rows = await q('select id,kind,title,body,data,at,seen from ag_notif where uid=$1 order by id desc limit 40', [me.id]);
+      return send(res, 200, { list: rows.map(r => ({ id: Number(r.id), kind: r.kind, title: r.title, body: r.body, data: r.data ? JSON.parse(r.data) : null, at: Number(r.at), seen: r.seen })), push: VAPID || null });
+    }
+    if (p === '/api/notifs/read' && M === 'POST') { await q('update ag_notif set seen=true where uid=$1 and not seen', [me.id]); return send(res, 200, { ok: true }); }
+    if (p === '/api/push' && (M === 'POST' || M === 'DELETE')) {
+      const d = await body(req, 4000); const sub = d.sub || {}, ep = String(sub.endpoint || '');
+      if (!/^https:\/\/[^\s]{10,600}$/.test(ep)) return fail(res, 400, 'اشتراك غلط');
+      if (M === 'DELETE') { await q('delete from ag_push where ep=$1 and uid=$2', [ep, me.id]); return send(res, 200, { ok: true }); }
+      if (!sub.keys || typeof sub.keys.p256dh !== 'string' || typeof sub.keys.auth !== 'string' || sub.keys.p256dh.length > 200 || sub.keys.auth.length > 60) return fail(res, 400, 'اشتراك غلط');
+      if (limited('push:' + me.id, 10, 3600e3)) return fail(res, 429, 'شوي شوي');
+      await q('insert into ag_push(ep,uid,sub,at) values($1,$2,$3,$4) on conflict(ep) do update set uid=$2, sub=$3, at=$4', [ep, me.id, JSON.stringify({ endpoint: ep, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } }), Date.now()]);
+      const c = await one('select count(*)::int n from ag_push where uid=$1', [me.id]); if (c.n > 6) await q('delete from ag_push where uid=$1 and ep in (select ep from ag_push where uid=$1 order by at asc limit $2)', [me.id, c.n - 6]);
+      return send(res, 200, { ok: true });
+    }
+
+    /* ---------- الخبرة ونتائج الألعاب ---------- */
+    if (p === '/api/play' && M === 'POST') {
+      if (!me.setup) return send(res, 200, { ok: false });
+      const d = await body(req, 3000), g = String(d.game || '');
+      if (!GAMES[g]) return fail(res, 400, 'لعبة غلط');
+      const r = ['win', 'lose', 'draw', 'play'].includes(d.res) ? d.res : 'play';
+      if (!SOLO_OK.has(g) && !RT.inGame(me.id, g)) return send(res, 200, { ok: false, why: 'room' });
+      if (limited('play:' + me.id + ':' + g, 1, 40e3) || limited('playh:' + me.id, 40, 3600e3)) return send(res, 200, { ok: false, why: 'slow' });
+      const np = Math.max(1, Math.min(40, d.np | 0)), score = Math.max(-9999, Math.min(99999, d.score | 0));
+      const mates = (Array.isArray(d.mates) ? d.mates : []).slice(0, 12).map(x => cleanDisplay(x)).filter(Boolean);
+      const today = await one('select coalesce(sum(xp),0)::int n from ag_play where uid=$1 and at > $2', [me.id, Date.now() - 864e5]);
+      let xp = 10 + (r === 'win' ? 20 : r === 'draw' ? 8 : 0) + Math.min(5, np - 1) + (SOLO_OK.has(g) && !RT.inGame(me.id, g) ? -5 : 0);
+      xp = Math.max(0, Math.min(xp, DAY_CAP - today.n));
+      await q('insert into ag_play(uid,game,res,score,xp,np,mates,at) values($1,$2,$3,$4,$5,$6,$7,$8)', [me.id, g, r, score, xp, np, JSON.stringify(mates), Date.now()]);
+      const before = levelOf(me.xp), nu = await addXp(me, xp), ach = await checkAch(nu);
+      return send(res, 200, { ok: true, xp, total: nu.xp, level: levelOf(nu.xp), up: levelOf(nu.xp) > before, lvlAt: xpAt(levelOf(nu.xp)), lvlNext: xpAt(levelOf(nu.xp) + 1), ach, cap: xp === 0 && today.n >= DAY_CAP });
+    }
+    if (p === '/api/progress' && M === 'GET') {
+      const key = url.searchParams.get('u'); const u = key && key !== me.id ? await byId(key) : me;
+      if (!u || !u.setup) return fail(res, 404, 'ما لقينا اللاعب');
+      if (u.id !== me.id && (await relOf(u.id, me.id)) === 'block') return fail(res, 404, 'ما لقينا اللاعب');
+      const st = await statsOf(u), have = new Map((await q('select key, at from ag_ach where uid=$1', [u.id])).map(r => [r.key, Number(r.at)]));
+      const out = { user: card(u, base), xp: u.xp || 0, level: levelOf(u.xp), lvlAt: xpAt(levelOf(u.xp)), lvlNext: xpAt(levelOf(u.xp) + 1), total: st.total, wins: st.wins, by: st.by,
+        ach: ACH.map(([k, ic, t, d]) => ({ k, ic, t, d, at: have.get(k) || 0 })) };
+      if (u.id === me.id) { out.refs = st.refs; out.refCode = u.ref_code || (await update(u.id, { ref_code: await newRefCode() })).ref_code;
+        out.history = (await q('select game,res,score,xp,np,mates,at from ag_play where uid=$1 order by id desc limit 30', [u.id])).map(h => ({ game: h.game, res: h.res, score: h.score, xp: h.xp, np: h.np, mates: JSON.parse(h.mates || '[]'), at: Number(h.at) })); }
+      return send(res, 200, out);
+    }
+    if (p === '/api/leaderboard' && M === 'GET') {
+      if (limited('lb:' + me.id, 30, 60e3)) return fail(res, 429, 'شوي شوي');
+      const g = url.searchParams.get('g') || 'all', per = url.searchParams.get('p') || 'week';
+      if (g !== 'all' && !GAMES[g]) return fail(res, 400, 'لعبة غلط');
+      const since = per === 'month' ? Date.now() - 30 * 864e5 : per === 'all' ? 0 : Date.now() - 7 * 864e5;
+      const rows = await q(`select u.*, s.pts, s.wins from (select uid, sum(xp)::int pts, sum(case when res='win' then 1 else 0 end)::int wins from ag_play where at > $1 ${g !== 'all' ? 'and game=$2' : ''} group by uid) s join ag_users u on u.id=s.uid where u.setup and not u.banned and s.pts > 0 order by s.pts desc, s.wins desc limit 50`, g !== 'all' ? [since, g] : [since]);
+      const list = rows.map((r, i) => ({ rank: i + 1, user: card(r, base), pts: r.pts, wins: r.wins }));
+      return send(res, 200, { list, me: list.find(x => x.user.id === me.id) || null });
+    }
+
+    /* ---------- لوحة الإدارة ---------- */
+    if (p.startsWith('/api/admin/')) return admin(req, res, url, me, base);
+
     if (p === '/api/discord-ticket' && M === 'POST') {
       const b = b64u(JSON.stringify({ u: me.id, e: Date.now() + 300e3 }));
       return send(res, 200, { ticket: b + '.' + sign('k.' + b) });
@@ -362,6 +729,7 @@ async function handle(req, res) {
           if (limited('frq:' + me.id, 20, 3600e3)) return fail(res, 429, 'أرسلت طلبات كثير، جرب بعد ساعة');
           await setRel(me.id, them.id, 'out'); await setRel(them.id, me.id, 'in');
           RT.push(them.id, { ev: 'request', from: card(me, base) });
+          notify(them.id, 'request', '👋 طلب صداقة', me.display + ' (@' + me.uname + ') يبي يضيفك', { from: me.id });
           return send(res, 200, { rel: 'out' });
         }
       }
@@ -369,6 +737,7 @@ async function handle(req, res) {
         if (r1 !== 'in') return fail(res, 400, 'ما فيه طلب من هذا اللاعب');
         await setRel(me.id, them.id, 'friend'); await setRel(them.id, me.id, 'friend');
         RT.push(them.id, { ev: 'accepted', by: card(me, base) });
+        notify(them.id, 'accepted', '🤝 صرتوا أصدقاء', me.display + ' قبل طلب صداقتك', { from: me.id });
         return send(res, 200, { rel: 'friend' });
       }
       if (act === 'decline' || act === 'cancel' || act === 'remove') {
@@ -391,7 +760,12 @@ async function handle(req, res) {
       if (!them || !them.setup || !/^[a-z]{2,10}$/.test(g) || !/^\d{4}$/.test(code)) return fail(res, 400, 'دعوة غلط');
       if ((await relOf(me.id, them.id)) !== 'friend') return fail(res, 403, 'تقدر تدعو أصدقاءك بس');
       if (limited('inv:' + me.id, 10, 60e3) || limited('inv:' + me.id + ':' + them.id, 3, 60e3)) return fail(res, 429, 'شوي شوي… أرسلت دعوات كثير');
-      if (!RT.isOnline(them.id)) return fail(res, 409, 'صاحبك مو متصل الحين');
+      if (!RT.isOnline(them.id)) { // مو متصل: نرسل له إشعار على جواله
+        const hasPush = await one('select 1 from ag_push where uid=$1 limit 1', [them.id]);
+        if (!hasPush) return fail(res, 409, 'صاحبك مو متصل الحين، وما فعّل الإشعارات');
+        notify(them.id, 'invite', '🎮 ' + me.display + ' يدعوك تلعب', (GAMES[g] || g) + ' · غرفة ' + code, { url: '/?join=' + code + '#' + g });
+        return send(res, 200, { ok: true, push: true });
+      }
       RT.push(them.id, { ev: 'invite', from: card(me, base), game: g, code });
       return send(res, 200, { ok: true });
     }
@@ -428,6 +802,7 @@ async function handle(req, res) {
         const m = await one('insert into ag_msg(a,b,sender,body,at) values($1,$2,$3,$4,$5) returning id,at', [a, b, me.id, text, Date.now()]);
         const msg = { id: Number(m.id), body: text, at: Number(m.at) };
         RT.push(them.id, { ev: 'msg', from: card(me, base), m: { ...msg, mine: false } });
+        pushIfOffline(them.id, '💬 ' + me.display, text.slice(0, 120), '/');
         RT.push(me.id, { ev: 'msg-sent', to: them.id, m: { ...msg, mine: true } });
         return send(res, 200, { m: { ...msg, mine: true, seen: false } });
       }
@@ -489,6 +864,8 @@ async function discord(req, res, url, base, ip) {
       return go('ibauth=' + makeToken(me) + '&linked=1');
     }
     let u = owner;
+    if (u && u.banned) return go('ibauth_err=banned');
+    if (u && TEST_BUILD && u.tfa_on) return go('ibauth_err=tfa');
     if (u) await update(u.id, { discord_name: dname, discord_av: dav });
     else {
       let disp = cleanDisplay(du.global_name || dname); if (!disp || isBadName(disp)) disp = '';
@@ -512,4 +889,4 @@ function keepAlive() {
 }
 async function wsUser(tok) { if (!(await getReady())) return null; const u = await verify(tok); return u && u.setup ? u : null; }
 
-module.exports = { handle, setRealtime, keepAlive, wsUser, onlineChanged };
+module.exports = { handle, setRealtime, keepAlive, wsUser, onlineChanged, saveReport, GAMES };

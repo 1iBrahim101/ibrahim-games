@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>لوحة الإدارة · Amigo’s Games</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f4f0,#16181d);--ink:light-dark(#22252d,#e9e7e3);--soft:light-dark(#6b7080,#9ca1ab);--card:light-dark(#fff,#1f2229);--line:light-dark(#e7e3dc,#2d313a);--tray:light-dark(#efebe4,#262a32);--acc:#3a5a8c;--red:#c0392b;--ok:#2e9a5e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:600 15px/1.5 Tajawal,system-ui,sans-serif}
+header{background:#22252d;color:#fff;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header h1{margin:0;font-size:22px}header a{color:#e9b949;font-weight:800;text-decoration:none}
+main{max-width:1100px;margin:auto;padding:16px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px}
+.card h2{margin:0 0 10px;font-size:18px}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.stat{background:var(--tray);border-radius:14px;padding:12px}.stat b{display:block;font-size:28px}.stat small{color:var(--soft);font-weight:700}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}.tabs button{border:0;border-radius:999px;min-height:40px;padding:4px 16px;font:800 14px Tajawal,sans-serif;background:var(--tray);color:inherit;cursor:pointer}.tabs button[aria-pressed=true]{background:var(--acc);color:#fff}
+input,textarea{width:100%;border:1.5px solid var(--line);background:var(--bg);color:inherit;border-radius:12px;min-height:44px;padding:8px 12px;font:600 15px Tajawal,sans-serif}
+textarea{min-height:90px;resize:vertical}
+button.b{border:0;border-radius:12px;min-height:40px;padding:4px 14px;font:800 14px Tajawal,sans-serif;cursor:pointer;background:var(--acc);color:#fff}
+button.b.alt{background:var(--tray);color:var(--ink)}button.b.red{background:var(--red)}button.b.ok{background:var(--ok)}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:start;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}th{color:var(--soft);font-weight:800}
+.u{display:flex;align-items:center;gap:8px}.u img,.u .av{width:32px;height:32px;border-radius:50%;object-fit:cover;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:800;flex:none}
+.tag{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:800;background:var(--tray)}.tag.r{background:#f3d6d2;color:#8a1f12}.tag.g{background:#d3efdf;color:#13643a}.tag.y{background:#f7e7b4;color:#6b4d00}
+.acts{display:flex;gap:6px;flex-wrap:wrap}.muted{color:var(--soft)}
+.bars{display:grid;gap:6px}.bar{display:grid;grid-template-columns:110px 1fr 40px;gap:8px;align-items:center}.bar i{display:block;height:12px;border-radius:9px;background:var(--acc)}
+.msg{min-height:22px;font-weight:800}.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header><h1>🛠️ لوحة الإدارة</h1><a href="/">← رجوع للموقع</a></header>
+<main id="m"><div class="card"><p class="muted">لحظة…</p></div></main>
+<script>
+(function(){
+ const $=id=>document.getElementById(id),m=$('m');
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ let tok=null;try{tok=JSON.parse(localStorage.getItem('ag-token'))}catch(e){}
+ async function api(p,o={}){const r=await fetch(p,{method:o.method||'GET',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},body:o.body?JSON.stringify(o.body):undefined});let d={};try{d=await r.json()}catch(e){}if(!r.ok)throw new Error(d.error||'صار خطأ');return d}
+ const n=x=>Number(x||0).toLocaleString('ar');
+ const dt=t=>new Date(t).toLocaleDateString('ar',{day:'numeric',month:'short',year:'numeric'});
+ let tab='stats';
+ async function start(){
+  if(!tok){m.innerHTML='<div class="card"><h2>سجّل دخول أول</h2><p class="muted">افتح الموقع وسجّل دخول بحساب أدمن، وبعدين ارجع لهالصفحة.</p></div>';return}
+  try{await api('/api/admin/stats')}catch(e){m.innerHTML='<div class="card"><h2>🚫 '+esc(e.message)+'</h2><p class="muted">لوحة الإدارة للحسابات اللي يوزرها في <b>ADMIN_USERS</b> (إعدادات Render).</p></div>';return}
+  m.innerHTML='<div class="card"><div class="tabs" id="tabs">'+[['stats','📊 الإحصائيات'],['users','👥 المستخدمين'],['reports','🚩 البلاغات'],['news','📢 إعلان للكل']].map(([k,l])=>'<button data-t="'+k+'" aria-pressed="'+(tab===k)+'">'+l+'</button>').join('')+'</div></div><div id="v"></div>';
+  $('tabs').onclick=e=>{const b=e.target.closest('[data-t]');if(!b)return;tab=b.dataset.t;$('tabs').querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b));show()};show()}
+ async function show(){const v=$('v');v.innerHTML='<div class="card"><p class="muted">لحظة…</p></div>';try{await ({stats,users,reports,news})[tab](v)}catch(e){v.innerHTML='<div class="card"><p class="muted">'+esc(e.message)+'</p></div>'}}
+ async function stats(v){const d=await api('/api/admin/stats'),L=d.live||{};const mx=Math.max(1,...d.byGame.map(x=>x.n));
+  v.innerHTML='<div class="card"><h2>📊 الحين</h2><div class="stats">'+[[L.online,'متصل بالموقع'],[L.accounts,'حساب متصل'],[L.rooms,'غرفة مفتوحة'],[L.players,'لاعب بالغرف'],[L.watchers,'مشاهد']].map(([a,b])=>'<div class="stat"><b>'+n(a)+'</b><small>'+b+'</small></div>').join('')+'</div></div>'+
+   '<div class="card"><h2>👥 الحسابات</h2><div class="stats">'+[[d.users,'كل الحسابات'],[d.newDay,'جديد اليوم'],[d.newWeek,'جديد هالأسبوع'],[d.activeDay,'لعبوا اليوم'],[d.premium,'مميز ⭐'],[d.banned,'موقوف']].map(([a,b])=>'<div class="stat"><b>'+n(a)+'</b><small>'+b+'</small></div>').join('')+'</div></div>'+
+   '<div class="card"><h2>🎮 الألعاب (آخر ٧ أيام · '+n(d.playsWeek)+' لعبة، اليوم '+n(d.playsDay)+')</h2><div class="bars">'+(d.byGame.length?d.byGame.map(x=>'<div class="bar"><span>'+esc(x.game)+'</span><i style="width:'+Math.round(x.n/mx*100)+'%"></i><b>'+n(x.n)+'</b></div>').join(''):'<p class="muted">ما فيه ألعاب مسجّلة للحين.</p>')+'</div></div>'+
+   '<div class="card"><h2>🚩 بلاغات مفتوحة: '+n(d.reports)+'</h2></div>'}
+ async function users(v){v.innerHTML='<div class="card"><h2>👥 المستخدمين</h2><input id="q" placeholder="دوّر باليوزر أو الاسم أو الإيميل…"><p class="msg" id="um"></p><div class="scroll"><table id="ut"></table></div></div>';
+  let t=null;const load=async()=>{const d=await api('/api/admin/users?q='+encodeURIComponent($('q').value));
+   $('ut').innerHTML='<tr><th>اللاعب</th><th>الإيميل</th><th>المستوى</th><th>سجّل</th><th>الحالة</th><th></th></tr>'+d.list.map(u=>'<tr><td><div class="u">'+(u.avatar?'<img src="'+esc(u.avatar)+'" alt="">':'<span class="av">'+esc((u.display||'؟')[0])+'</span>')+'<div><b>'+esc(u.display)+'</b><br><small class="muted" dir="ltr">@'+esc(u.username)+'</small></div></div></td><td dir="ltr" style="text-align:right">'+esc(u.email||'—')+'</td><td>'+u.lvl+' <small class="muted">('+n(u.xp)+')</small></td><td>'+dt(u.created)+'</td><td>'+(u.online?'<span class="tag g">متصل</span> ':'')+(u.banned?'<span class="tag r">موقوف</span> ':'')+(u.premium?'<span class="tag y">⭐</span> ':'')+(u.admin?'<span class="tag">أدمن</span>':'')+'</td><td><div class="acts">'+
+    (u.banned?'<button class="b ok" data-a="unban" data-id="'+esc(u.id)+'">فك الإيقاف</button>':'<button class="b red" data-a="ban" data-id="'+esc(u.id)+'">إيقاف</button>')+
+    (u.premium?'<button class="b alt" data-a="unpremium" data-id="'+esc(u.id)+'">شيل ⭐</button>':'<button class="b alt" data-a="premium" data-id="'+esc(u.id)+'">⭐ مميز</button>')+'<button class="b alt" data-a="logout" data-id="'+esc(u.id)+'">طلّعه من الأجهزة</button></div></td></tr>').join('')};
+  $('q').oninput=()=>{clearTimeout(t);t=setTimeout(load,300)};
+  $('ut').onclick=async e=>{const b=e.target.closest('[data-a]');if(!b)return;if(b.dataset.a==='ban'&&!b.dataset.c){b.dataset.c=1;b.textContent='متأكد؟';return}b.disabled=true;try{await api('/api/admin/user',{method:'POST',body:{id:b.dataset.id,action:b.dataset.a}});$('um').textContent='تم ✔';load()}catch(x){$('um').textContent=x.message;b.disabled=false}};
+  load()}
+ async function reports(v){const d=await api('/api/admin/reports');
+  v.innerHTML='<div class="card"><h2>🚩 البلاغات</h2>'+(d.list.length?'<div class="scroll"><table><tr><th>اللعبة</th><th>القسم</th><th>السؤال</th><th>الجواب</th><th>الملاحظة</th><th>التاريخ</th><th></th></tr>'+d.list.map(r=>'<tr style="'+(r.done?'opacity:.5':'')+'"><td>'+esc(r.data.game)+'</td><td>'+esc(r.data.cat)+'</td><td>'+esc(r.data.q)+'</td><td>'+esc(r.data.a)+'</td><td>'+esc(r.data.why||'—')+'</td><td>'+dt(r.at)+'</td><td>'+(r.done?'✔':'<button class="b alt" data-d="'+r.id+'">تمت المراجعة</button>')+'</td></tr>').join('')+'</table></div>':'<p class="muted">ما فيه بلاغات 🎉</p>')+'</div>';
+  v.onclick=async e=>{const b=e.target.closest('[data-d]');if(!b)return;b.disabled=true;await api('/api/admin/report-done',{method:'POST',body:{id:+b.dataset.d}}).catch(()=>{});show()}}
+ async function news(v){v.innerHTML='<div class="card"><h2>📢 إعلان لكل المستخدمين</h2><p class="muted">يوصل إشعار لكل الحسابات (وعلى جوالاتهم لو مفعّلين الإشعارات). بحد أقصى ٣ إعلانات بالساعة.</p><input id="nt" maxlength="80" placeholder="العنوان"><div style="height:8px"></div><textarea id="nb" maxlength="280" placeholder="التفاصيل (اختياري)"></textarea><div style="height:8px"></div><button class="b" id="ns">أرسل الإعلان</button><p class="msg" id="nm"></p></div>';
+  $('ns').onclick=async()=>{const b=$('ns');if(!$('nt').value.trim())return $('nm').textContent='اكتب عنوان';if(!b.dataset.c){b.dataset.c=1;b.textContent='متأكد؟ بيوصل للكل';return}b.disabled=true;try{const d=await api('/api/admin/broadcast',{method:'POST',body:{title:$('nt').value,body:$('nb').value}});$('nm').textContent='انرسل لـ '+n(d.n)+' حساب ✔';$('nt').value=$('nb').value=''}catch(x){$('nm').textContent=x.message}b.disabled=false;delete b.dataset.c;b.textContent='أرسل الإعلان'}}
+ start();
+})();
+</script>
+</body>
+</html>

@@ -88,11 +88,13 @@ Discord logs: configure the 14 webhook environment variables in Render (the 13 b
 | `DISCORD_CLIENT_SECRET` | (اختياري) من نفس المكان (سري، لا تشاركه) |
 | `ACCOUNT_LOGS` | (اختياري) Webhook يوصلك فيه كل حساب جديد |
 | `ALLOWED_ORIGINS` | (اختياري) لو الموقع على رابط ثاني غير الخدمة، حطه هنا |
+| `ADMIN_USERS` | يوزرات الأدمن مفصولة بفاصلة، مثل `ibrahim,saud`. أصحابها يشوفون «🛠️ لوحة الإدارة» في حسابهم (الرابط: `/admin.html`) |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | (اختياري) مفاتيح إشعارات الجوال. لو ما حطيتها، السيرفر يسوّي مفاتيح ويحفظها في القاعدة تلقائياً |
 
 وفي Discord Developer Portal ← OAuth2 ← Redirects أضف:
 `https://amigos-test.onrender.com/api/discord/callback` (غيّر الرابط حسب اسم خدمتك)
 
-الجداول تنسوّى في القاعدة تلقائياً أول ما يشتغل السيرفر (ag_users, ag_rel, ag_msg).
+الجداول تنسوّى في القاعدة تلقائياً أول ما يشتغل السيرفر (ag_users, ag_rel, ag_msg, ag_play, ag_ach, ag_notif, ag_dev, ag_push, ag_kv, ag_reports).
 
 ملاحظات:
 - Supabase المجاني يوقف المشروع لو ما فيه نشاط أسبوع. السيرفر يسوي طلب صغير على القاعدة كل ٦ ساعات لما يجيه `/health`، فخل UptimeRobot شغال على `/health`.
