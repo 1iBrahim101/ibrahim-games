@@ -52,4 +52,17 @@ function isBadUsername(u) {
   if (USER_WORD.includes(j) || USER_WORD.includes(noNum) || SA.includes(j) || SA.includes(noNum)) return 'bad';
   return false;
 }
-module.exports = { isBadName, isBadUsername };
+// تنظيف نص الشات: الكلمات المسيئة تتبدل بنجوم
+const EN = USER_SUB.map(norm);
+function badWord(w) {
+  const t = norm(w).replace(/[._\-*|]/g, '');
+  if (!t) return false;
+  if (S.some(x => t.includes(x)) || EN.some(x => x.length > 3 && t.includes(x))) return true;
+  if (W.includes(t)) return true;
+  for (const pre of ['وال', 'بال', 'فال', 'كال', 'لل', 'ال', 'يا', 'و', 'ب', 'ف']) if (t.length > pre.length + 1 && t.startsWith(pre) && W.includes(t.slice(pre.length))) return true;
+  return false;
+}
+function cleanText(txt) {
+  return String(txt || '').replace(/[\u0000-\u001f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').split(/(\s+)/).map(w => /\s/.test(w) || !badWord(w) ? w : '*'.repeat(Math.min(6, Math.max(3, [...w].length)))).join('');
+}
+module.exports = { isBadName, isBadUsername, cleanText, LISTS: { SUB, WORD, USER_SUB } };

@@ -2,7 +2,7 @@
 // يحتاج DATABASE_URL (Postgres). بدونه الحسابات تتقفل والموقع يشتغل عادي باللعب المجاني.
 const crypto = require('crypto');
 const { log } = require('./discord-logs');
-const { isBadName, isBadUsername } = require('./badwords');
+const { isBadName, isBadUsername, cleanText } = require('./badwords');
 
 const DB_URL = process.env.DATABASE_URL || '';
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
@@ -13,6 +13,11 @@ const DC_AUTH = process.env.DISCORD_AUTHORIZE || 'https://discord.com/oauth2/aut
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/+$/, '');
 const ALLOWED = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
 const TOKEN_DAYS = 60, MSG_MAX = 500, MSG_KEEP_DAYS = 90;
+// المزايا المدفوعة: PAY_DEMO=1 يخلي زر الشراء يفتح المزايا بدون دفع حقيقي (للتجربة بس)
+const PRICE = Number(process.env.PREMIUM_PRICE || 19), PAY_DEMO = process.env.PAY_DEMO === '1';
+const fsP = require('fs'), pathP = require('path');
+const premCache = {};
+function premBank(g) { if (!/^(quiz|diwan|bluff)$/.test(g)) return null; if (!premCache[g]) { try { premCache[g] = fsP.readFileSync(pathP.join(__dirname, 'premium', g + '.json')); } catch { return null; } } return premCache[g]; }
 
 /* ================= قاعدة البيانات ================= */
 let pool = null, getReady = () => Promise.resolve(false);
@@ -39,11 +44,14 @@ if (ENABLED) {
       "alter table ag_users add column if not exists s_add text not null default 'all'",
       "alter table ag_users add column if not exists s_msg text not null default 'friends'",
       'alter table ag_users add column if not exists s_online boolean not null default true',
+      'alter table ag_users add column if not exists premium boolean not null default false',
+      'alter table ag_users add column if not exists premium_at bigint',
     ]) await pool.query(q);
     await pool.query(`create table if not exists ag_rel(uid text not null references ag_users(id) on delete cascade, oid text not null references ag_users(id) on delete cascade,
       kind text not null, at bigint not null, primary key(uid, oid))`);
     await pool.query(`create table if not exists ag_msg(id bigserial primary key, a text not null, b text not null, sender text not null, body text not null, at bigint not null, seen boolean not null default false)`);
     await pool.query('create index if not exists ag_msg_pair on ag_msg(a, b, id)');
+    await pool.query(`create table if not exists ag_pay(id bigserial primary key, uid text not null, amount numeric not null, currency text not null default 'SAR', method text not null, ref text, at bigint not null)`);
     await pool.query('create index if not exists ag_msg_unseen on ag_msg(b, seen) where not seen');
     await pool.query('create index if not exists ag_msg_unseen2 on ag_msg(a, seen) where not seen');
     console.log('accounts: ready (postgres)');
@@ -120,7 +128,7 @@ const card = (u, base) => ({ id: u.id, username: u.uname, display: u.display, av
 function mine(u, base) {
   return { ...card(u, base), email: u.email, avKind: u.av_kind, hasPass: !!u.pass, setup: !!u.setup,
     discord: u.discord_id ? { name: u.discord_name, avatar: u.discord_av || null } : null,
-    settings: { add: u.s_add, msg: u.s_msg, online: u.s_online } };
+    settings: { add: u.s_add, msg: u.s_msg, online: u.s_online }, premium: !!u.premium };
 }
 const showOnline = (u, rel) => rel === 'friend' && u.s_online && RT.isOnline(u.id);
 
@@ -185,7 +193,7 @@ async function handle(req, res) {
   if (!p.startsWith('/api/')) return false;
   if (req.method === 'OPTIONS') { res.writeHead(204, CORS); res.end(); return true; }
   const ok = await getReady();
-  if (p === '/api/config') return send(res, 200, { accounts: ok, discord: ok && !!(DC_ID && DC_SECRET) });
+  if (p === '/api/config') return send(res, 200, { accounts: ok, discord: ok && !!(DC_ID && DC_SECRET), premium: { price: PRICE, currency: 'SAR', demo: PAY_DEMO, on: ok && PAY_DEMO } });
   if (!ok) return fail(res, 503, 'الحسابات مو شغالة الحين');
   const base = baseOf(req), ip = ipOf(req), M = req.method;
   try {
@@ -296,6 +304,23 @@ async function handle(req, res) {
       return send(res, 200, { ticket: b + '.' + sign('k.' + b) });
     }
 
+    /* ---------- المزايا المدفوعة ---------- */
+    const pb = /^\/api\/premium-bank\/(\w+)$/.exec(p);
+    if (pb && M === 'GET') {
+      if (!me.premium) return fail(res, 403, 'هذي الأقسام للمميزين');
+      const b = premBank(pb[1]); if (!b) return fail(res, 404, 'not found');
+      res.writeHead(200, { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, max-age=3600' }); res.end(b); return true;
+    }
+    if (p === '/api/premium/checkout' && M === 'POST') {
+      if (me.premium) return send(res, 200, { user: mine(me, base), already: true });
+      if (!PAY_DEMO) return fail(res, 503, 'الدفع مو مفعّل للحين');
+      if (limited('pay:' + me.id, 5, 600e3)) return fail(res, 429, 'شوي شوي');
+      await q('insert into ag_pay(uid,amount,currency,method,ref,at) values($1,$2,$3,$4,$5,$6)', [me.id, PRICE, 'SAR', 'demo', null, Date.now()]);
+      const nu = await update(me.id, { premium: true, premium_at: Date.now() });
+      log('ACCOUNT_LOGS', 'شراء المزايا (تجريبي)', { 'اليوزر': nu.uname || '—', 'المبلغ': PRICE + ' ر.س' });
+      return send(res, 200, { user: mine(nu, base) });
+    }
+
     /* ---------- كل اللي تحت يحتاج بروفايل مكتمل ---------- */
     if (!me.setup) return fail(res, 403, 'كمّل بروفايلك أول');
 
@@ -359,6 +384,18 @@ async function handle(req, res) {
       if (act === 'unblock') { if (r1 === 'block') await setRel(me.id, them.id, null); return send(res, 200, { rel: null }); }
     }
 
+    /* ---------- دعوة صديق للغرفة ---------- */
+    if (p === '/api/invite' && M === 'POST') {
+      const d = await body(req, 1000), them = await byId(String(d.id || ''));
+      const g = String(d.game || ''), code = String(d.code || '');
+      if (!them || !them.setup || !/^[a-z]{2,10}$/.test(g) || !/^\d{4}$/.test(code)) return fail(res, 400, 'دعوة غلط');
+      if ((await relOf(me.id, them.id)) !== 'friend') return fail(res, 403, 'تقدر تدعو أصدقاءك بس');
+      if (limited('inv:' + me.id, 10, 60e3) || limited('inv:' + me.id + ':' + them.id, 3, 60e3)) return fail(res, 429, 'شوي شوي… أرسلت دعوات كثير');
+      if (!RT.isOnline(them.id)) return fail(res, 409, 'صاحبك مو متصل الحين');
+      RT.push(them.id, { ev: 'invite', from: card(me, base), game: g, code });
+      return send(res, 200, { ok: true });
+    }
+
     /* ---------- الشات ---------- */
     if (p === '/api/chats' && M === 'GET') {
       const last = await q(`select distinct on (a,b) a,b,sender,body,at from ag_msg where a=$1 or b=$1 order by a,b,id desc`, [me.id]);
@@ -383,11 +420,11 @@ async function handle(req, res) {
         return send(res, 200, { user: card(them, base), ...(await rules(me, them, 'search')), msgs: rows.reverse().map(m => ({ id: Number(m.id), mine: m.sender === me.id, body: m.body, at: Number(m.at), seen: m.seen })), more: rows.length === 40 });
       }
       if (M === 'POST') {
-        const d = await body(req, 4000); const text = String(d.body || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim().slice(0, MSG_MAX);
+        const d = await body(req, 4000); const text = cleanText(String(d.body || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim().slice(0, MSG_MAX)).trim();
         if (!text) return fail(res, 400, 'اكتب رسالة');
         const R = await rules(me, them, 'search');
         if (!R.canMsg) return fail(res, 403, R.msgWhy);
-        if (limited('msg:' + me.id, 25, 60e3)) return fail(res, 429, 'شوي شوي… أرسلت رسائل كثير');
+        if (limited('msgb:' + me.id, 8, 10e3) || limited('msg:' + me.id, 25, 60e3)) return fail(res, 429, 'شوي شوي… أرسلت رسائل كثير');
         const m = await one('insert into ag_msg(a,b,sender,body,at) values($1,$2,$3,$4,$5) returning id,at', [a, b, me.id, text, Date.now()]);
         const msg = { id: Number(m.id), body: text, at: Number(m.at) };
         RT.push(them.id, { ev: 'msg', from: card(me, base), m: { ...msg, mine: false } });
