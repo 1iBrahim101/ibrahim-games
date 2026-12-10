@@ -3,6 +3,8 @@
 const crypto = require('crypto');
 const { log } = require('./discord-logs');
 const { isBadName, isBadUsername, cleanText } = require('./badwords');
+const F16 = require('./features16');
+const F17 = require('./features17');
 
 const DB_URL = process.env.DATABASE_URL || '';
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
@@ -59,6 +61,7 @@ if (ENABLED) {
       'alter table ag_users add column if not exists tfa_on boolean not null default false',
       'alter table ag_users add column if not exists tfa_codes text',
       'alter table ag_users add column if not exists weak boolean not null default false',
+      "alter table ag_users add column if not exists staff text not null default ''",
       'alter table ag_users add column if not exists preset text',
     ]) await pool.query(q);
     await pool.query(`create table if not exists ag_play(id bigserial primary key, uid text not null references ag_users(id) on delete cascade, game text not null, res text not null, score integer not null default 0, xp integer not null default 0, np integer not null default 1, mates text, at bigint not null)`);
@@ -71,6 +74,8 @@ if (ENABLED) {
     await pool.query(`create table if not exists ag_push(ep text primary key, uid text not null references ag_users(id) on delete cascade, sub text not null, at bigint not null)`);
     await pool.query(`create table if not exists ag_kv(k text primary key, v text not null)`);
     await pool.query(`create table if not exists ag_reports(id bigserial primary key, kind text not null, data text not null, at bigint not null, done boolean not null default false)`);
+    await F16.init((sql, args) => pool.query(sql, args));
+    await F17.init((sql, args) => pool.query(sql, args));
     await initPush();
     await pool.query(`create table if not exists ag_rel(uid text not null references ag_users(id) on delete cascade, oid text not null references ag_users(id) on delete cascade,
       kind text not null, at bigint not null, primary key(uid, oid))`);
@@ -131,7 +136,7 @@ const COMMON = new Set(('123456789012 password1234 qwertyuiop12 iloveyou1234 adm
   + 'password qwerty abc123 letmein welcome admin iloveyou monkey dragon football baseball superman sunshine princess master shadow michael jordan hello freedom whatever trustno secret').split(' '));
 function passWhy(p, email, uname) {
   p = String(p || '');
-  if (p.length < 12) return 'كلمة السر لازم تكون ١٢ خانة على الأقل';
+  if (p.length < 8) return 'كلمة السر لازم تكون ٨ خانات على الأقل';
   if (p.length > 128) return 'كلمة السر طويلة مرة (الحد ١٢٨)';
   if (!/[A-Z]/.test(p)) return 'كلمة السر لازم فيها حرف إنجليزي كبير';
   if (!/[a-z]/.test(p)) return 'كلمة السر لازم فيها حرف إنجليزي صغير';
@@ -194,14 +199,17 @@ function avatarOf(u, base) {
 const levelOf = xp => Math.max(1, Math.floor((1 + Math.sqrt(1 + 8 * Math.max(0, xp || 0) / 100)) / 2));
 const xpAt = l => 50 * l * (l - 1);
 const card = (u, base) => ({ id: u.id, username: u.uname, display: u.display, avatar: avatarOf(u, base), lvl: levelOf(u.xp) });
-const isAdmin = u => !!(u && u.uname && ADMINS.includes(u.uname));
+// الرتب: iBrahim (أعلى رتبة = اليوزرات في ADMIN_USERS) ثم Admin (يعطيها iBrahim من لوحة الإدارة)
+const isOwner = u => !!(u && u.uname && ADMINS.includes(u.uname));
+const isAdmin = u => isOwner(u) || !!(u && u.staff === 'admin');
+const rankOf = u => isOwner(u) ? 'ibrahim' : (u && u.staff === 'admin') ? 'admin' : '';
 // اللي يشوفه صاحب الحساب
 function mine(u, base) {
   return { ...card(u, base), email: u.email, avKind: u.av_kind, hasPass: !!u.pass, setup: !!u.setup,
     discord: u.discord_id ? { name: u.discord_name, avatar: u.discord_av || null } : null,
     settings: { add: u.s_add, msg: u.s_msg, online: u.s_online }, premium: !!u.premium,
     xp: u.xp || 0, level: levelOf(u.xp), lvlAt: xpAt(levelOf(u.xp)), lvlNext: xpAt(levelOf(u.xp) + 1), refCode: u.ref_code || null,
-    weak: !!u.weak, admin: isAdmin(u) || undefined, preset: u.preset || null, ...(TEST_BUILD ? { tfa: !!u.tfa_on } : {}) };
+    weak: !!u.weak, admin: isAdmin(u) || undefined, rank: rankOf(u) || undefined, preset: u.preset || null, ...(TEST_BUILD ? { tfa: !!u.tfa_on } : {}) };
 }
 const showOnline = (u, rel) => rel === 'friend' && u.s_online && RT.isOnline(u.id);
 
@@ -409,11 +417,22 @@ async function admin(req, res, url, me, base) {
   if (p === '/api/admin/users' && M === 'GET') {
     const s = String(url.searchParams.get('q') || '').trim().toLowerCase().replace(/^@/, '').slice(0, 60);
     const rows = await q(`select * from ag_users where setup ${s ? "and (uname like $1 or lower(display) like $1 or email like $1)" : ''} order by created desc limit 40`, s ? ['%' + s.replace(/[%_\\]/g, '') + '%'] : []);
-    return send(res, 200, { list: rows.map(u => ({ ...card(u, base), email: u.email, created: Number(u.created), banned: u.banned, premium: u.premium, xp: u.xp, online: RT.isOnline(u.id), admin: isAdmin(u) })) });
+    return send(res, 200, { list: rows.map(u => ({ ...card(u, base), email: u.email, created: Number(u.created), banned: u.banned, premium: u.premium, xp: u.xp, online: RT.isOnline(u.id), admin: isAdmin(u), rank: rankOf(u) })), me: { rank: rankOf(me) } });
   }
   if (p === '/api/admin/user' && M === 'POST') {
     const d = await body(req, 2000), u = await byId(String(d.id || '')); if (!u) return fail(res, 404, 'ما لقينا اللاعب');
-    if (isAdmin(u) && d.action === 'ban') return fail(res, 400, 'ما تقدر توقف أدمن');
+    if (d.action === 'rank') { // إعطاء أو سحب رتبة Admin: لرتبة iBrahim بس
+      if (!isOwner(me)) return fail(res, 403, 'إعطاء الرتب لرتبة iBrahim بس');
+      if (isOwner(u)) return fail(res, 400, 'ما تقدر تغيّر رتبة iBrahim');
+      const to = d.rank === 'admin' ? 'admin' : '';
+      const nu = await update(u.id, { staff: to });
+      log('ACCOUNT_LOGS', to ? 'إعطاء رتبة Admin' : 'سحب رتبة Admin', { 'من': me.uname, 'اللاعب': u.uname || u.id });
+      try { await notify(u.id, 'system', to ? '🛡️ صرت Admin في Amigo’s Games' : 'انسحبت منك رتبة Admin', to ? 'تقدر تفتح لوحة الإدارة من «حسابي».' : ''); } catch (e) {}
+      return send(res, 200, { ok: true, user: { ...card(nu, base), rank: rankOf(nu) } });
+    }
+    if (isOwner(u) && d.action !== 'premium' && d.action !== 'unpremium') return fail(res, 400, 'ما تقدر تسوي هذا على رتبة iBrahim');
+    if (isAdmin(u) && !isOwner(me) && ['ban', 'logout'].includes(d.action)) return fail(res, 400, 'ما تقدر توقف Admin، هذا لرتبة iBrahim بس');
+    if (isAdmin(u) && d.action === 'ban') return fail(res, 400, 'اسحب رتبة Admin منه أول');
     const A = { ban: { banned: true, tv: (u.tv || 0) + 1 }, unban: { banned: false }, premium: { premium: true, premium_at: Date.now() }, unpremium: { premium: false }, logout: { tv: (u.tv || 0) + 1 } }[d.action];
     if (!A) return fail(res, 400, 'إجراء غلط');
     const nu = await update(u.id, A);
@@ -505,6 +524,8 @@ async function handle(req, res) {
       res.writeHead(200, { ...CORS, 'Content-Type': m[1], 'Cache-Control': 'public, max-age=31536000, immutable' }); res.end(Buffer.from(m[2], 'base64')); return true;
     }
     if (p.startsWith('/api/discord/')) return discord(req, res, url, base, ip);
+    if (await F16.handle(req, res, url, p, M, { send, fail, body, limited, authed, isAdmin, ip, base })) return true;
+    if (await F17.handle(req, res, url, p, M, { send, fail, body, limited, authed, isAdmin, ip, base })) return true;
 
     const me = await authed(req);
     if (!me) return fail(res, 401, 'سجّل دخول من جديد');
@@ -889,4 +910,6 @@ function keepAlive() {
 }
 async function wsUser(tok) { if (!(await getReady())) return null; const u = await verify(tok); return u && u.setup ? u : null; }
 
+F16.setHelpers({ q, one, card, levelOf, xpAt, addXp, notify, log, saveReport, byId, cleanText });
+F17.setHelpers({ stats: () => RT.stats() });
 module.exports = { handle, setRealtime, keepAlive, wsUser, onlineChanged, saveReport, GAMES };

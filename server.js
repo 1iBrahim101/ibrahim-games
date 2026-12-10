@@ -3,6 +3,7 @@
 const http = require('http');
 const {log,state,forget}=require('./discord-logs');
 const accounts=require('./accounts');
+const F17=require('./features17');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
@@ -12,7 +13,7 @@ const PORT = process.env.PORT || 3000;
 process.on('uncaughtException', e => { console.error('uncaught', e); try { log('ERROR_LOGS', 'Uncaught exception', { error: String(e && e.message).slice(0, 200) }); } catch {} });
 process.on('unhandledRejection', e => { console.error('unhandled', e); try { log('ERROR_LOGS', 'Unhandled rejection', { error: String(e && e.message).slice(0, 200) }); } catch {} });
 const PUBLIC = path.join(__dirname, 'public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8', '.woff2': 'font/woff2', '.webp': 'image/webp' };
 
 // فلتر بسيط للأسماء المسيئة (يشتغل على كل الألعاب)
 // فلتر الأسماء المسيئة: القائمة في badwords.js
@@ -45,7 +46,7 @@ const reserved = new Map(); // أكواد محجوزة لمضيفين قاعدي
 setInterval(() => { const n = Date.now(); for (const [k, l] of finds) if (!l.some(t => n - t < 60000)) finds.delete(k); }, 300000).unref(); // IP -> أوقات البلاغات
 /* ---------- الحماية والسرعة ---------- */
 const zlib = require('zlib'), crypto = require('crypto');
-const CSP = ["default-src 'self'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com", "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:", "img-src 'self' data: blob: https://cdn.discordapp.com", "media-src 'self' data: blob:", "connect-src 'self' ws: wss: https://amigos-games.onrender.com https://amigo-s-test.onrender.com", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'"].join('; ');
+const CSP = ["default-src 'self'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com", "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:", "img-src 'self' data: blob: https://cdn.discordapp.com", "media-src 'self' data: blob:", "connect-src 'self' ws: wss: wss://irc-ws.chat.twitch.tv wss://ws-us2.pusher.com https://amigos-games.onrender.com https://amigo-s-test.onrender.com", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'"].join('; ');
 function secHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -93,7 +94,8 @@ const server = http.createServer((req, res) => {
       if (ph && ph !== 'lobby' && ph !== 'wait') continue;
       const n = [...room.values()].filter(c => c.p && (c.p.role === 'host' || c.p.role === 'player')).length;
       const [game, code] = name.split('-');
-      out.push({ game, code, n, host: String(host.p.n || 'لاعب').slice(0, 16), at: room.pub.at, ...(room.stream ? { s: 1, w: [...room.values()].filter(c => c.p?.role === 'watch').length } : {}) });
+      const cf = cfgOf(room);
+      out.push({ game, code, n, host: String(host.p.n || 'لاعب').slice(0, 16), at: room.pub.at, ...(room.stream ? { s: 1, w: [...room.values()].filter(c => c.p?.role === 'watch').length } : {}), ...(cf.lock ? { lk: 1 } : {}), ...(cf.pw ? { pw: 1 } : {}), ...(cf.appr ? { ap: 1 } : {}), ...(cf.spec || room.stream ? { sp: 1 } : {}) });
     }
     out.sort((a, b) => b.at - a.at);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
@@ -104,6 +106,17 @@ const server = http.createServer((req, res) => {
     const game = names.length ? names[0].split('-')[0] : '';
     res.writeHead(302, { Location: '/?join=' + code + (game ? '#' + game : '') }); return res.end();
   } }
+  if ((req.url || '').startsWith('/room-gate')) { // قبل الدخول: الغرفة محمية؟
+    const u = new URL(req.url, 'http://x'), name = String(u.searchParams.get('room') || ''), pid = String(u.searchParams.get('pid') || ''), w = u.searchParams.get('w') === '1';
+    const h = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    const now = Date.now(), l = (finds.get('g' + ip) || []).filter(t => now - t < 60000);
+    if (l.length >= 30) { res.writeHead(429, h); return res.end('{"need":"slow"}'); } l.push(now); finds.set('g' + ip, l);
+    const room = rooms.get(name);
+    if (!room || !/^[a-z0-9]{8,32}$/.test(pid)) { res.writeHead(200, h); return res.end('{"ok":true}'); }
+    const why = gateWhy(room, name, pid, w, String(u.searchParams.get('pw') || '').slice(0, 40));
+    res.writeHead(200, h); return res.end(JSON.stringify(why ? { need: why, q: (room.q || []).length, spec: !!(room.stream || cfgOf(room).spec) } : { ok: true }));
+  }
   if ((req.url || '').startsWith('/find-room')) { // الدخول بكود الغرفة من الصفحة الرئيسية
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
     const now = Date.now(), l = (finds.get(ip) || []).filter(t => now - t < 60000);
@@ -149,7 +162,7 @@ const server = http.createServer((req, res) => {
     if (err) { if(err.code !== 'ENOENT' && err.code !== 'EISDIR') log('ERROR_LOGS','File read error',{code:err.code}); res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not found'); }
     const ext = path.extname(file), rel = path.relative(PUBLIC, file).split(path.sep).join('/');
     // الملفات اللي ما تتغير كثير تنحفظ في الجوال، والصفحة نفسها تتحقق كل مرة (عشان التحديثات توصل على طول)
-    const cache = /^(vendor|avatars)\//.test(rel) || /\.(png|ico)$/.test(ext) || /^amigo-.*\.svg$/.test(rel) ? 'public, max-age=604800' : /^banks\//.test(rel) ? 'public, max-age=86400' : 'no-cache';
+    const cache = /^fonts\//.test(rel) ? 'public, max-age=31536000, immutable' : /^(vendor|avatars)\//.test(rel) || /\.(png|ico|webp)$/.test(ext) || /^amigo-.*\.svg$/.test(rel) ? 'public, max-age=604800' : /^banks\//.test(rel) ? 'public, max-age=86400' : 'no-cache';
     const h = { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': cache, ETag: f.etag, Vary: 'Accept-Encoding' };
     if (rel === 'sw.js') h['Service-Worker-Allowed'] = '/';
     if (req.headers['if-none-match'] === f.etag) { res.writeHead(304, h); return res.end(); }
@@ -171,6 +184,36 @@ function fixRole(room, pid, p) {
 const rooms = new Map();
 const MAX_MSG = 256 * 1024, MAX_ROOMS_PER_CLIENT = 16, MAX_PEERS = 32, MAX_WATCH = 200, MAX_WS_PER_IP = 40;
 
+/* ---------- حماية الغرف (v1.7): كلمة مرور، موافقة، قفل، قائمة انتظار، مشاهدين، مضيف مساعد ---------- */
+const DEF_CAP = { chess: 0 }; // 0 = بدون قائمة انتظار
+function cfgOf(room) { if (!room.cfg) room.cfg = { pw: '', lock: false, appr: false, spec: true, cap: 0 }; if (!room.co) room.co = new Set(); if (!room.ok) room.ok = new Set(); if (!room.q) room.q = []; if (!room.knock) room.knock = new Map(); return room.cfg; }
+const hostOf = room => { for (const [id, c] of room) if (c.p?.role === 'host') return id; return null; };
+const isAdm = (room, pid) => { const c = room.get(pid); return !!c && (c.p?.role === 'host' || (room.co && room.co.has(pid) && c.p?.role === 'player')); };
+const seats = room => [...room.values()].filter(c => c.p?.role !== 'watch').length;
+const capOf = (room, name) => { const cf = cfgOf(room), g = name.split('-')[0]; const d = g in DEF_CAP ? DEF_CAP[g] : 20; return cf.cap > 0 ? cf.cap : d; };
+// هل يقدر هالشخص يدخل؟ (null = يقدر)
+function gateWhy(room, name, pid, watch, pw) {
+  if (!room || room.has(pid) || !hostOf(room)) return null;
+  const cf = cfgOf(room);
+  if (cf.pw && !room.ok.has(pid)) { if (pw !== cf.pw) return 'pw'; room.ok.add(pid); }
+  if (watch) return (room.stream || cf.spec) ? null : 'nospec';
+  if (room.seat && room.seat.pid === pid && room.seat.until > Date.now()) return null;
+  if (cf.lock) return 'lock';
+  const cap = capOf(room, name); if (cap && seats(room) >= cap) return 'full';
+  if (cf.appr && !room.adm?.has(pid)) return 'appr';
+  return null;
+}
+function sendTo(ws, o) { if (ws && ws.readyState === 1) try { ws.send(JSON.stringify(o)); } catch {} }
+function toAdmins(room, name, k, d) { for (const [id, c] of room) if (isAdm(room, id)) sendTo(c.ws, { t: 'rmsg', room: name, k, d }); }
+function cfgOut(room, adm) { const cf = cfgOf(room); return { lock: cf.lock, appr: cf.appr, spec: cf.spec, cap: cf.cap, hasPw: !!cf.pw, ...(adm ? { pw: cf.pw } : {}), co: [...room.co], q: room.q.length, reqs: adm ? [...room.knock].map(([id, k]) => ({ id, n: k.n })) : undefined }; }
+function cfgBroadcast(room, name) { for (const [id, c] of room) sendTo(c.ws, { t: 'rmsg', room: name, k: 'cfg', d: cfgOut(room, isAdm(room, id)) }); }
+function nextSeat(room, name) { // مكان فضى: أول واحد في الانتظار يدخل
+  if (!room.q || !room.q.length) return;
+  const cap = capOf(room, name); if (cap && seats(room) >= cap) return;
+  while (room.q.length) { const w = room.q.shift(); if (w.ws && w.ws.readyState === 1) { room.seat = { pid: w.pid, until: Date.now() + 60000 }; sendTo(w.ws, { t: 'gate', room: name, why: 'seat' }); break; } }
+  room.q.forEach((w, i) => sendTo(w.ws, { t: 'gate', room: name, why: 'queued', pos: i + 1 }));
+  cfgBroadcast(room, name);
+}
 const GRACE = 90000; // لو انقطع لاعب (أو قفل جواله)، نخلي مكانه محجوز دقيقة ونص عشان يرجع
 function broadcast(name) {
   const room = rooms.get(name);
@@ -186,7 +229,7 @@ function drop(name, pid) {
   if (c.timer) clearTimeout(c.timer);
   room.delete(pid);
   log('PLAYER_LEAVE','Player left',{room:name,player:c.p?.n||pid});
-  if (room.size === 0) { rooms.delete(name); bans.delete(name); forget(name); log('ROOM_DELETED','Room deleted',{room:name}); } else broadcast(name);
+  if (room.size === 0) { rooms.delete(name); bans.delete(name); forget(name); log('ROOM_DELETED','Room deleted',{room:name}); for (const w of (room.q || [])) sendTo(w.ws, { t: 'gate', room: name, why: 'closed' }); } else { broadcast(name); if (c.p?.role !== 'watch') nextSeat(room, name); }
 }
 function leave(ws, name) {
   const c = rooms.get(name)?.get(ws.pid);
@@ -220,12 +263,14 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'join') {
       if (!ws.rooms.has(m.room) && ws.rooms.size >= MAX_ROOMS_PER_CLIENT) return;
       if (bans.get(m.room)?.has(ws.pid)) { try { ws.send(JSON.stringify({ t: 'kicked', room: m.room })); } catch {} return; }
-      if (!rooms.has(m.room)) { rooms.set(m.room, new Map()); log('ROOM_CREATED','Room created',{room:m.room}); }
+      if (!rooms.has(m.room)) { rooms.set(m.room, new Map()); log('ROOM_CREATED','Room created',{room:m.room}); try { F17.countRoom(m.room.split('-')[0]); } catch {} }
       const room = rooms.get(m.room);
       const old = room.get(ws.pid);
       const wantWatch = m.p && m.p.role === 'watch';
+      { const why = gateWhy(room, m.room, ws.pid, wantWatch, String(m.pw || '').slice(0, 40)); if (why) { sendTo(ws, { t: 'gate', room: m.room, why, q: room.q ? room.q.length : 0 }); return; } }
+      if (room.seat && room.seat.pid === ws.pid) room.seat = null;
       if (!old) { const nP = [...room.values()].filter(c => c.p?.role !== 'watch').length, nW = room.size - nP;
-        if (wantWatch ? (!room.stream || nW >= MAX_WATCH) : nP >= MAX_PEERS) { try { ws.send(JSON.stringify({ t: 'full', room: m.room })); } catch {} return; } }
+        if (wantWatch ? (!(room.stream || cfgOf(room).spec) || nW >= MAX_WATCH) : nP >= MAX_PEERS) { try { ws.send(JSON.stringify({ t: 'full', room: m.room })); } catch {} return; } }
       if (old && old.timer) clearTimeout(old.timer);
       if (old && old.ws && old.ws !== ws) { try { old.ws.rooms.delete(m.room); } catch {} }
       const p = fixRole(room, ws.pid, cleanPres((m.p && typeof m.p === 'object' && Object.keys(m.p).length) ? m.p : (old ? old.p : {})));
@@ -237,7 +282,7 @@ wss.on('connection', (ws, req) => {
     } else if (m.t === 'visual-reaction') {
       const room=rooms.get(m.room), me=room?.get(ws.pid);
       const allowed=['laugh','fire','clap','wow','heart','st-happy','st-sad','st-cool','st-shock'];
-      if(!me||me.ws!==ws||!(['host','player'].includes(me.p?.role)||(me.p?.role==='watch'&&room.stream))||!allowed.includes(m.key))return;
+      if(!me||me.ws!==ws||!(['host','player'].includes(me.p?.role)||(me.p?.role==='watch'&&(room.stream||cfgOf(room).spec)))||!allowed.includes(m.key))return;
       const now=Date.now();if(now-(ws.lastVisualReaction||0)<1200)return;ws.lastVisualReaction=now;
       const msg=JSON.stringify({t:'visual-reaction',room:m.room,key:m.key,name:String(me.p?.n||'لاعب').slice(0,16)});
       for(const c of room.values())if(c.ws?.readyState===1)c.ws.send(msg);
@@ -256,12 +301,33 @@ wss.on('connection', (ws, req) => {
       } else if (m.k === 'move' && me.p.role === 'host') {
         const g = String(m.d && m.d.g || ''), c = String(m.d && m.d.c || '');
         if (!/^[a-z]{2,10}$/.test(g) || !/^\d{4}$/.test(c)) return; d = { g, c };
-      } else if (m.k === 'pub' && me.p.role === 'host') {
+      } else if (m.k === 'cfg' && isAdm(room, ws.pid)) { // إعدادات الحماية
+        const cf = cfgOf(room), d0 = m.d || {};
+        if ('pw' in d0) cf.pw = String(d0.pw || '').replace(/\s/g, '').slice(0, 20);
+        if ('lock' in d0) cf.lock = !!d0.lock;
+        if ('appr' in d0) { cf.appr = !!d0.appr; if (!cf.appr) { for (const [id, k] of room.knock) { room.adm = room.adm || new Set(); room.adm.add(id); sendTo(k.ws, { t: 'gate', room: m.room, why: 'admitted' }); } room.knock.clear(); } }
+        if ('spec' in d0) cf.spec = !!d0.spec;
+        if ('cap' in d0) { const c0 = Math.round(Number(d0.cap) || 0); cf.cap = c0 >= 2 && c0 <= MAX_PEERS ? c0 : 0; }
+        if (!cf.lock) nextSeat(room, m.room);
+        cfgBroadcast(room, m.room); return;
+      } else if (m.k === 'co' && me.p.role === 'host') { // المضيف المساعد
+        const id = String(m.d && m.d.id || ''), c0 = room.get(id); cfgOf(room);
+        if (!c0 || id === ws.pid || c0.p?.role !== 'player') return;
+        if (m.d.on) room.co.add(id); else room.co.delete(id);
+        sendTo(c0.ws, { t: 'rmsg', room: m.room, k: 'co-me', d: { on: !!m.d.on } });
+        cfgBroadcast(room, m.room); return;
+      } else if (m.k === 'admit' && isAdm(room, ws.pid)) { // قبول أو رفض طلب دخول
+        const id = String(m.d && m.d.id || ''), k = cfgOf(room) && room.knock.get(id); if (!k) return;
+        room.knock.delete(id);
+        if (m.d.ok) { room.adm = room.adm || new Set(); room.adm.add(id); sendTo(k.ws, { t: 'gate', room: m.room, why: 'admitted' }); }
+        else sendTo(k.ws, { t: 'gate', room: m.room, why: 'rejected' });
+        cfgBroadcast(room, m.room); return;
+      } else if (m.k === 'pub' && isAdm(room, ws.pid)) {
         room.pub = m.d && m.d.on ? { on: true, at: now } : null; d = { on: !!room.pub };
       } else if (m.k === 'stream' && me.p.role === 'host') {
         room.stream = m.d && m.d.on ? { on: true, at: now } : null; d = { on: !!room.stream };
       } else if (m.k === 'state' ) { // يرجّع حالة الغرفة (عامة/ستريمر) للي دخل جديد
-        try { ws.send(JSON.stringify({ t: 'rmsg', room: m.room, k: 'state', d: { pub: !!room.pub, stream: !!room.stream } })); } catch {} return;
+        try { ws.send(JSON.stringify({ t: 'rmsg', room: m.room, k: 'state', d: { pub: !!room.pub, stream: !!room.stream, cfg: cfgOut(room, isAdm(room, ws.pid)) } })); } catch {} return;
       } else return;
       const msg = JSON.stringify({ t: 'rmsg', room: m.room, k: m.k, d, from: ws.pid, name, at: now, ...(me.p.role === 'watch' ? { w: 1 } : {}) });
       for (const c of room.values()) if (c.ws && c.ws.readyState === 1) c.ws.send(msg);
@@ -277,12 +343,23 @@ wss.on('connection', (ws, req) => {
       { const mc = rooms.get(m.room)?.get(ws.pid); if (!mc || mc.ws !== ws || mc.p?.role === 'watch') return; }
       { const now = Date.now(); ws.toHits = (ws.toHits || []).filter(x => now - x < 5000); if (ws.toHits.length >= 60) return; ws.toHits.push(now); }
       if (c && c.ws && c.ws.readyState === 1) c.ws.send(JSON.stringify({ t: 'priv', room: m.room, from: ws.pid, d: m.d }));
+    } else if (m.t === 'knock') {
+      // طلب دخول (غرفة بموافقة) أو انتظار مكان (غرفة مليانة)
+      const room = rooms.get(m.room); if (!room || !hostOf(room)) { sendTo(ws, { t: 'gate', room: m.room, why: 'closed' }); return; }
+      cfgOf(room); const n = String(cleanPres({ n: String(m.n || 'لاعب') }).n || 'لاعب').slice(0, 16);
+      if (bans.get(m.room)?.has(ws.pid)) { sendTo(ws, { t: 'kicked', room: m.room }); return; }
+      if (m.k === 'q') { room.q = room.q.filter(w => w.pid !== ws.pid && w.ws && w.ws.readyState === 1); if (room.q.length >= 30) { sendTo(ws, { t: 'gate', room: m.room, why: 'qfull' }); return; } room.q.push({ pid: ws.pid, ws, n }); sendTo(ws, { t: 'gate', room: m.room, why: 'queued', pos: room.q.length }); cfgBroadcast(room, m.room); nextSeat(room, m.room); return; }
+      if (m.k === 'unq') { room.q = room.q.filter(w => w.pid !== ws.pid); room.knock.delete(ws.pid); cfgBroadcast(room, m.room); return; }
+      if (room.knock.size >= 30) { sendTo(ws, { t: 'gate', room: m.room, why: 'busy' }); return; }
+      room.knock.set(ws.pid, { ws, n }); sendTo(ws, { t: 'gate', room: m.room, why: 'knocked' });
+      toAdmins(room, m.room, 'req', { id: ws.pid, n }); cfgBroadcast(room, m.room);
     } else if (m.t === 'kick') {
-      // طرد لاعب: يقبله السيرفر من المضيف بس
+      // طرد لاعب: يقبله السيرفر من المضيف أو المضيف المساعد
       const room = rooms.get(m.room), me = room?.get(ws.pid), to = String(m.to || '');
-      if (!me || me.ws !== ws || me.p?.role !== 'host' || to === ws.pid) return;
+      if (!me || me.ws !== ws || !isAdm(room, ws.pid) || to === ws.pid) return;
       const c = room.get(to);
-      if (!c || c.p?.role === 'host') return;
+      if (!c || c.p?.role === 'host' || (me.p?.role !== 'host' && room.co?.has(to))) return;
+      room.co?.delete(to); room.adm?.delete(to); room.ok?.delete(to);
       if (!bans.has(m.room)) bans.set(m.room, new Set());
       bans.get(m.room).add(to);
       if (c.ws && c.ws.readyState === 1) { try { c.ws.send(JSON.stringify({ t: 'kicked', room: m.room })); } catch {} c.ws.rooms.delete(m.room); }

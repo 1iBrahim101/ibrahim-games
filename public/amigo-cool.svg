@@ -1,1 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 88"><path d="M44 18V8" stroke="#232838" stroke-width="4"/><circle cx="44" cy="7" r="5" fill="#e2725b"/><rect x="7" y="18" width="74" height="54" rx="23" fill="#e9b949" stroke="#232838" stroke-width="3"/><rect x="17" y="27" width="54" height="36" rx="15" fill="#fff3d2"/><g fill="#232838"><rect x="21" y="32" width="19" height="12" rx="4"/><rect x="48" y="32" width="19" height="12" rx="4"/><path d="M40 37H48" stroke="#232838" stroke-width="3"/></g><path d="M33 49 Q44 61 55 49" fill="none" stroke="#232838" stroke-width="3" stroke-linecap="round"/><circle cx="20" cy="50" r="4" fill="#e2725b"/><circle cx="68" cy="50" r="4" fill="#e2725b"/><path d="M27 72v7m34-7v7" stroke="#232838" stroke-width="6" stroke-linecap="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" >
+<defs><linearGradient id="mcoolg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3ccfd8"/><stop offset=".38" stop-color="#8fd6a0"/><stop offset=".62" stop-color="#f6c453"/><stop offset="1" stop-color="#f2624b"/></linearGradient>
+<linearGradient id="mcools" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121a2b"/><stop offset="1" stop-color="#070b14"/></linearGradient>
+<linearGradient id="mcoolh" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
+<path d="M47 31L38 15" stroke="#3ccfd8" stroke-width="5" stroke-linecap="round"/><path d="M73 31l9-16" stroke="#f6a34a" stroke-width="5" stroke-linecap="round"/>
+<circle cx="37" cy="13" r="7" fill="#3ccfd8"/><circle cx="83" cy="13" r="7" fill="#f6a34a"/><circle cx="35" cy="11" r="2.2" fill="#fff" opacity=".6"/><circle cx="81" cy="11" r="2.2" fill="#fff" opacity=".6"/>
+<rect x="3" y="54" width="12" height="26" rx="6" fill="#2fb5c4"/><rect x="105" y="54" width="12" height="26" rx="6" fill="#e2543f"/>
+<rect x="11" y="29" width="98" height="80" rx="28" fill="url(#mcoolg)"/>
+<path d="M26 35q34-6 68 0" stroke="url(#mcoolh)" stroke-width="3.5" fill="none" stroke-linecap="round" opacity=".7"/>
+<rect x="24" y="42" width="72" height="54" rx="16" fill="url(#mcools)"/>
+<rect x="24.75" y="42.75" width="70.5" height="52.5" rx="15.3" fill="none" stroke="#fff" stroke-opacity=".07" stroke-width="1.5"/>
+<path d="M36 56h48v4c0 6-4 10-10 10h-4c-5 0-8-3-10-7-2 4-5 7-10 7h-4c-6 0-10-4-10-10z" fill="#eef3fa"/><path d="M53 79q7 4 14-1" stroke="#eef3fa" stroke-width="4.4" fill="none" stroke-linecap="round"/></svg>
