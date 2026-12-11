@@ -58,16 +58,22 @@ const SEASONS = {
   national: { n: 'اليوم الوطني', e: '💚', c: '#22c55e', fx: 'confetti', msg: 'همة حتى القمة — كل عام والوطن بخير' },
   winter: { n: 'ليالي الشتاء', e: '❄️', c: '#7dd3fc', fx: 'snow', msg: 'جو الشتاء يبي له سهرة ألعاب وقهوة' },
   summer: { n: 'صيف أميقو', e: '☀️', c: '#fb923c', fx: 'sun', msg: 'الإجازة بدت! اجمع الشلة والعبوا' },
+  flag: { n: 'يوم العلم', e: '🇸🇦', c: '#16a34a', fx: 'confetti', msg: 'رايتنا خضراء… ١١ مارس' },
+  hijri_ny: { n: 'السنة الهجرية الجديدة', e: '🌙', c: '#a78bfa', fx: 'lanterns', msg: 'كل عام وأنتم بخير، سنة هجرية سعيدة' },
+  spring: { n: 'كشتات الربيع', e: '🌼', c: '#84cc16', fx: 'sun', msg: 'الجو حلو! ألعاب الكشتة جاهزة على جوالك' },
 };
 function seasonAt(t = Date.now()) {
   const h = hijri(t), d = new Date(t + TZ), m = d.getUTCMonth() + 1, dd = d.getUTCDate();
   if (h && h.m === 10 && h.d <= 4) return 'eid_fitr';
   if (h && h.m === 12 && h.d >= 9 && h.d <= 13) return 'eid_adha';
   if (h && h.m === 9) return 'ramadan';
+  if (h && h.m === 1 && h.d <= 3) return 'hijri_ny';
+  if (m === 3 && dd >= 10 && dd <= 12) return 'flag';
   if (m === 2 && dd >= 20 && dd <= 23) return 'founding';
   if (m === 9 && dd >= 20 && dd <= 25) return 'national';
   if (m === 12 || m === 1 || m === 2) return 'winter';
   if (m >= 6 && m <= 8) return 'summer';
+  if (m === 3 || m === 4) return 'spring';
   return null;
 }
 

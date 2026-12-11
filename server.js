@@ -4,6 +4,7 @@ const http = require('http');
 const {log,state,forget}=require('./discord-logs');
 const accounts=require('./accounts');
 const F17=require('./features17');
+const F18=require('./features18');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
@@ -36,9 +37,11 @@ function setUid(ws, uid) {
   for (const name of ws.rooms) { const c = rooms.get(name)?.get(ws.pid); if (c && c.ws === ws) { c.uid = ws.uid; broadcast(name); } }
 }
 // هل اللاعب داخل غرفة من هاللعبة (عشان نتأكد إن نتيجته حقيقية قبل ما ياخذ خبرة)
+// وين يلعب صديقك الحين (لحالة اللاعب والانضمام لصديق)
+function whereIs(uid) { const set = online.get(uid); if (!set) return null; for (const w of set) for (const name of w.rooms) { if (name.startsWith('lobby-')) continue; const room = rooms.get(name), c = room?.get(w.pid); if (c && c.ws === w && ['host', 'player'].includes(c.p?.role)) { const cf = room.cfg || {}; return { room: name, open: !!room.pub && !cf.lock && !cf.pw }; } } return null; }
 function inGame(uid, game) { const set = online.get(uid); if (!set) return false; for (const w of set) for (const name of w.rooms) { if (!name.startsWith(game + '-')) continue; const c = rooms.get(name)?.get(w.pid); if (c && c.ws === w && ['host', 'player'].includes(c.p?.role)) return true; } return false; }
 function liveStats() { let players = 0, watchers = 0; const byGame = {}; for (const [name, room] of rooms) { const g = name.split('-')[0]; byGame[g] = (byGame[g] || 0) + 1; for (const c of room.values()) { if (c.p?.role === 'watch') watchers++; else players++; } } return { online: wss.clients.size, accounts: online.size, rooms: rooms.size, players, watchers, byGame }; }
-accounts.setRealtime({ push: pushTo, isOnline: uid => online.has(uid), inGame, stats: liveStats });
+accounts.setRealtime({ push: pushTo, isOnline: uid => online.has(uid), inGame, stats: liveStats, whereIs });
 const bans = new Map(); // اسم الغرفة -> أرقام اللاعبين المطرودين
 const reports = new Map();
 const finds = new Map();
@@ -95,7 +98,7 @@ const server = http.createServer((req, res) => {
       const n = [...room.values()].filter(c => c.p && (c.p.role === 'host' || c.p.role === 'player')).length;
       const [game, code] = name.split('-');
       const cf = cfgOf(room);
-      out.push({ game, code, n, host: String(host.p.n || 'لاعب').slice(0, 16), at: room.pub.at, ...(room.stream ? { s: 1, w: [...room.values()].filter(c => c.p?.role === 'watch').length } : {}), ...(cf.lock ? { lk: 1 } : {}), ...(cf.pw ? { pw: 1 } : {}), ...(cf.appr ? { ap: 1 } : {}), ...(cf.spec || room.stream ? { sp: 1 } : {}) });
+      out.push({ game, code, n, host: String(host.p.n || 'لاعب').slice(0, 16), at: room.pub.at, ...(room.cfg && room.cfg.name ? { nm: room.cfg.name } : {}), ...(room.stream ? { s: 1, w: [...room.values()].filter(c => c.p?.role === 'watch').length } : {}), ...(cf.lock ? { lk: 1 } : {}), ...(cf.pw ? { pw: 1 } : {}), ...(cf.appr ? { ap: 1 } : {}), ...(cf.spec || room.stream ? { sp: 1 } : {}) });
     }
     out.sort((a, b) => b.at - a.at);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
@@ -104,7 +107,17 @@ const server = http.createServer((req, res) => {
   { const mr = /^\/r\/(\d{4})\/?$/.exec((req.url || '').split('?')[0]); if (mr) { // رابط دعوة قصير
     const code = mr[1], names = [...rooms.keys()].filter(n => n.split('-')[1] === code && [...rooms.get(n).values()].some(c => c.p && c.p.role === 'host'));
     const game = names.length ? names[0].split('-')[0] : '';
-    res.writeHead(302, { Location: '/?join=' + code + (game ? '#' + game : '') }); return res.end();
+    const to = '/?join=' + code + (game ? '#' + game : '');
+    // معاينة الرابط في الديسكورد والواتساب: اسم اللعبة والغرفة والرمز
+    const GN = { quiz: 'تحدي الأسئلة', mafia: 'المافيا', codes: 'كودنيمز', bluff: 'كذّبها', letters: 'حروف', phone: 'تلفون خربان', chess: 'شطرنج', sketch: 'خربشة', under: 'المندس', spy: 'الجاسوس', whof: 'مين فينا؟' };
+    const H = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    let rn = ''; try { rn = names.length ? (cfgOf(rooms.get(names[0])).name || '') : ''; } catch {}
+    const host = 'https://' + String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim() + '/';
+    const title = game ? 'ادخل غرفة ' + (rn ? '«' + rn + '» · ' : '') + (GN[game] || game) + ' · الرمز ' + code : 'ادخل الغرفة ' + code + " · Amigo’s Games";
+    const n = names.length ? [...rooms.get(names[0]).values()].filter(c => c.p && c.p.role !== 'watch').length : 0;
+    const desc = (n ? n + ' لاعب بالغرفة الحين. ' : '') + 'اضغط الرابط وادخل على طول من الجوال، بدون تحميل.';
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + H(title) + '</title><meta property="og:type" content="website"><meta property="og:site_name" content="Amigo’s Games"><meta property="og:title" content="' + H(title) + '"><meta property="og:description" content="' + H(desc) + '"><meta property="og:image" content="' + H(host) + 'og.png?v=18"><meta name="twitter:card" content="summary_large_image"><meta name="theme-color" content="#f7b733"><meta http-equiv="refresh" content="0;url=' + H(to) + '"></head><body style="background:#0e1522"><script>location.replace(' + JSON.stringify(to) + ')</script></body></html>');
   } }
   if ((req.url || '').startsWith('/room-gate')) { // قبل الدخول: الغرفة محمية؟
     const u = new URL(req.url, 'http://x'), name = String(u.searchParams.get('room') || ''), pid = String(u.searchParams.get('pid') || ''), w = u.searchParams.get('w') === '1';
@@ -177,6 +190,7 @@ const server = http.createServer((req, res) => {
 function fixRole(room, pid, p) {
   if (!p || typeof p !== 'object') return p;
   if (p.role === 'host') { for (const [id, c] of room) if (id !== pid && c.p?.role === 'host') return { ...p, role: 'player' }; }
+  if (p.role === 'lh') { for (const [id, c] of room) if (id !== pid && c.p?.role === 'lh') return { ...p, role: 'lp', L: undefined }; } // مضيف السهرة واحد بس
   if (p.role !== 'watch') { const cur = room.get(pid); if (cur && cur.p?.role === 'watch' && [...room.values()].filter(c => c.p?.role !== 'watch').length >= MAX_PEERS) return { ...p, role: 'watch' }; }
   return p;
 }
@@ -205,7 +219,7 @@ function gateWhy(room, name, pid, watch, pw) {
 }
 function sendTo(ws, o) { if (ws && ws.readyState === 1) try { ws.send(JSON.stringify(o)); } catch {} }
 function toAdmins(room, name, k, d) { for (const [id, c] of room) if (isAdm(room, id)) sendTo(c.ws, { t: 'rmsg', room: name, k, d }); }
-function cfgOut(room, adm) { const cf = cfgOf(room); return { lock: cf.lock, appr: cf.appr, spec: cf.spec, cap: cf.cap, hasPw: !!cf.pw, ...(adm ? { pw: cf.pw } : {}), co: [...room.co], q: room.q.length, reqs: adm ? [...room.knock].map(([id, k]) => ({ id, n: k.n })) : undefined }; }
+function cfgOut(room, adm) { const cf = cfgOf(room); return { name: cf.name || '', lock: cf.lock, appr: cf.appr, spec: cf.spec, cap: cf.cap, hasPw: !!cf.pw, ...(adm ? { pw: cf.pw } : {}), co: [...room.co], q: room.q.length, reqs: adm ? [...room.knock].map(([id, k]) => ({ id, n: k.n })) : undefined }; }
 function cfgBroadcast(room, name) { for (const [id, c] of room) sendTo(c.ws, { t: 'rmsg', room: name, k: 'cfg', d: cfgOut(room, isAdm(room, id)) }); }
 function nextSeat(room, name) { // مكان فضى: أول واحد في الانتظار يدخل
   if (!room.q || !room.q.length) return;
@@ -214,10 +228,17 @@ function nextSeat(room, name) { // مكان فضى: أول واحد في الا�
   room.q.forEach((w, i) => sendTo(w.ws, { t: 'gate', room: name, why: 'queued', pos: i + 1 }));
   cfgBroadcast(room, name);
 }
+
+// الرقابة: كلمة مسيئة صريحة في الاسم أو الإجابات = باند مباشر (المضيف نفحص اسمه بس لأن حالته فيها إجابات الكل)
+function presBad(p) { if (!p || typeof p !== 'object') return null; if (p.role === 'host') return F18.badIn({ n: p.n }); const { g, G, st, ...rest } = p; return F18.badIn(rest); }
 const GRACE = 90000; // لو انقطع لاعب (أو قفل جواله)، نخلي مكانه محجوز دقيقة ونص عشان يرجع
+// الغرف العامة تتحدث لحظياً: نرسل تنبيه للكل (مرة كل ثانية كحد أقصى) والصفحة تجيب القائمة
+let pubPingT = null;
+function pubPing() { if (pubPingT) return; pubPingT = setTimeout(() => { pubPingT = null; const s0 = '{"t":"pubrooms"}'; for (const c of wss.clients) if (c.readyState === 1 && !c._banned) try { c.send(s0); } catch {} }, 1000); }
 function broadcast(name) {
   const room = rooms.get(name);
   if (!room) return;
+  if (room.pub) pubPing();
   const list = [...room].map(([id, c]) => ({ id, p: c.p, ...(c.uid ? { u: c.uid } : {}) }));
   const msg = JSON.stringify({ t: 'peers', room: name, list });
   for (const c of room.values()) if (c.ws && c.ws.readyState === 1) c.ws.send(msg);
@@ -229,7 +250,7 @@ function drop(name, pid) {
   if (c.timer) clearTimeout(c.timer);
   room.delete(pid);
   log('PLAYER_LEAVE','Player left',{room:name,player:c.p?.n||pid});
-  if (room.size === 0) { rooms.delete(name); bans.delete(name); forget(name); log('ROOM_DELETED','Room deleted',{room:name}); for (const w of (room.q || [])) sendTo(w.ws, { t: 'gate', room: name, why: 'closed' }); } else { broadcast(name); if (c.p?.role !== 'watch') nextSeat(room, name); }
+  if (room.size === 0) { if (room.pub) pubPing(); rooms.delete(name); bans.delete(name); forget(name); log('ROOM_DELETED','Room deleted',{room:name}); for (const w of (room.q || [])) sendTo(w.ws, { t: 'gate', room: name, why: 'closed' }); } else { broadcast(name); if (c.p?.role !== 'watch') nextSeat(room, name); }
 }
 function leave(ws, name) {
   const c = rooms.get(name)?.get(ws.pid);
@@ -244,6 +265,7 @@ function away(ws, name) {
 }
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_MSG });
+F18.setWs(o => { const s0 = JSON.stringify(o); for (const c of wss.clients) if (c.readyState === 1) try { c.send(s0); } catch {} });
 wss.on('connection', (ws, req) => {
   ws.pid = null;
   { const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(); ws.ip = ip; const n = (wsPerIp.get(ip) || 0) + 1; if (n > MAX_WS_PER_IP) { log('SECURITY_LOGS', 'Too many sockets from one IP'); try { ws.close(1008, 'busy'); } catch {} return; } wsPerIp.set(ip, n); ws.on('close', () => { const m = (wsPerIp.get(ip) || 1) - 1; if (m <= 0) wsPerIp.delete(ip); else wsPerIp.set(ip, m); }); }
@@ -257,7 +279,8 @@ wss.on('connection', (ws, req) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object') return;
-    if (m.t === 'hello' && typeof m.id === 'string' && /^[a-z0-9]{8,32}$/.test(m.id)) { ws.pid = m.id; return; }
+    if (m.t === 'hello' && typeof m.id === 'string' && /^[a-z0-9]{8,32}$/.test(m.id)) { ws.pid = m.id; const b = F18.bannedKey(['pid:' + m.id, 'ip:' + ws.ip]); if (b) { ws._banned = true; try { ws.send(JSON.stringify({ t: 'banned', why: 'انحظرت من الموقع: ' + (b.reason || '') })); } catch {} setTimeout(() => { try { ws.close(4003, 'banned'); } catch {} }, 300); } return; }
+    if (ws._banned) return;
     if (m.t === 'auth') { if (typeof m.token !== 'string' || !m.token) return setUid(ws, null); accounts.wsUser(m.token).then(u => { if (ws.readyState === 1) setUid(ws, u ? u.id : null); }).catch(() => {}); return; }
     if (!ws.pid || typeof m.room !== 'string' || !/^[a-z0-9][a-z0-9_.-]{0,47}$/.test(m.room)) return;
     if (m.t === 'join') {
@@ -273,6 +296,7 @@ wss.on('connection', (ws, req) => {
         if (wantWatch ? (!(room.stream || cfgOf(room).spec) || nW >= MAX_WATCH) : nP >= MAX_PEERS) { try { ws.send(JSON.stringify({ t: 'full', room: m.room })); } catch {} return; } }
       if (old && old.timer) clearTimeout(old.timer);
       if (old && old.ws && old.ws !== ws) { try { old.ws.rooms.delete(m.room); } catch {} }
+      { const hit = presBad(m.p); if (hit) { ws._ip = ws.ip; F18.autoBan(ws, hit, 'اسم اللاعب'); return; } }
       const p = fixRole(room, ws.pid, cleanPres((m.p && typeof m.p === 'object' && Object.keys(m.p).length) ? m.p : (old ? old.p : {})));
       room.set(ws.pid, { ws, p, uid: ws.uid || null });
       ws.rooms.add(m.room);
@@ -294,6 +318,7 @@ wss.on('connection', (ws, req) => {
       const now = Date.now(), name = String(me.p?.n || 'لاعب').slice(0, 16);
       let d = null;
       if (m.k === 'chat') {
+        { const hit = F18.badIn(String(m.d && m.d.t || '')); if (hit) { ws._ip = ws.ip; F18.autoBan(ws, hit, 'الشات'); return; } }
         const t = cleanText(String(m.d && m.d.t || '').trim().slice(0, 200)).trim();
         ws.chatHits = (ws.chatHits || []).filter(x => now - x < 10000);
         if (!t || ws.chatHits.length >= 6 || now - (ws.lastChat || 0) < 700) { try { ws.send(JSON.stringify({ t: 'rmsg', room: m.room, k: 'slow' })); } catch {} return; }
@@ -307,6 +332,7 @@ wss.on('connection', (ws, req) => {
         if ('lock' in d0) cf.lock = !!d0.lock;
         if ('appr' in d0) { cf.appr = !!d0.appr; if (!cf.appr) { for (const [id, k] of room.knock) { room.adm = room.adm || new Set(); room.adm.add(id); sendTo(k.ws, { t: 'gate', room: m.room, why: 'admitted' }); } room.knock.clear(); } }
         if ('spec' in d0) cf.spec = !!d0.spec;
+        if ('name' in d0) { const nm0 = cleanText(String(d0.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 30)); const hit = F18.badIn(nm0); if (hit) { ws._ip = ws.ip; F18.autoBan(ws, hit, 'اسم الغرفة'); return; } cf.name = nm0; if (room.pub) pubPing(); }
         if ('cap' in d0) { const c0 = Math.round(Number(d0.cap) || 0); cf.cap = c0 >= 2 && c0 <= MAX_PEERS ? c0 : 0; }
         if (!cf.lock) nextSeat(room, m.room);
         cfgBroadcast(room, m.room); return;
@@ -323,7 +349,7 @@ wss.on('connection', (ws, req) => {
         else sendTo(k.ws, { t: 'gate', room: m.room, why: 'rejected' });
         cfgBroadcast(room, m.room); return;
       } else if (m.k === 'pub' && isAdm(room, ws.pid)) {
-        room.pub = m.d && m.d.on ? { on: true, at: now } : null; d = { on: !!room.pub };
+        room.pub = m.d && m.d.on ? { on: true, at: now } : null; d = { on: !!room.pub }; pubPing();
       } else if (m.k === 'stream' && me.p.role === 'host') {
         room.stream = m.d && m.d.on ? { on: true, at: now } : null; d = { on: !!room.stream };
       } else if (m.k === 'state' ) { // يرجّع حالة الغرفة (عامة/ستريمر) للي دخل جديد
@@ -334,6 +360,7 @@ wss.on('connection', (ws, req) => {
     } else if (m.t === 'pres') {
       const c = rooms.get(m.room)?.get(ws.pid);
       if (!c || c.ws !== ws || !m.p || typeof m.p !== 'object') return;
+      { const hit = presBad(m.p); if (hit) { ws._ip = ws.ip; F18.autoBan(ws, hit, 'داخل لعبة ' + m.room.split('-')[0]); return; } }
       c.p = fixRole(rooms.get(m.room), ws.pid, cleanPres(m.p));
       state(m.room,c.p);
       broadcast(m.room);

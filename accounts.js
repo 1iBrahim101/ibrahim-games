@@ -5,6 +5,7 @@ const { log } = require('./discord-logs');
 const { isBadName, isBadUsername, cleanText } = require('./badwords');
 const F16 = require('./features16');
 const F17 = require('./features17');
+const F18 = require('./features18');
 
 const DB_URL = process.env.DATABASE_URL || '';
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
@@ -19,7 +20,7 @@ const TOKEN_DAYS = 60, MSG_MAX = 500, MSG_KEEP_DAYS = 90;
 const PRICE = Number(process.env.PREMIUM_PRICE || 19), PAY_DEMO = process.env.PAY_DEMO === '1';
 const fsP = require('fs'), pathP = require('path');
 // نسخة التيست (يتغيّر تلقائياً لـ false وقت بناء النسخة الأصلية): التحقق بخطوتين للتجربة بس
-const TEST_BUILD = false;
+const TEST_BUILD = true;
 const ADMINS = (process.env.ADMIN_USERS || '').split(',').map(s => s.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
 let webpush = null; try { webpush = require('web-push'); } catch {}
 const premCache = {};
@@ -76,6 +77,7 @@ if (ENABLED) {
     await pool.query(`create table if not exists ag_reports(id bigserial primary key, kind text not null, data text not null, at bigint not null, done boolean not null default false)`);
     await F16.init((sql, args) => pool.query(sql, args));
     await F17.init((sql, args) => pool.query(sql, args));
+    await F18.init((sql, args) => pool.query(sql, args));
     await initPush();
     await pool.query(`create table if not exists ag_rel(uid text not null references ag_users(id) on delete cascade, oid text not null references ag_users(id) on delete cascade,
       kind text not null, at bigint not null, primary key(uid, oid))`);
@@ -198,7 +200,7 @@ function avatarOf(u, base) {
 // المستويات: المستوى ٢ عند ١٠٠ نقطة خبرة، ٣ عند ٣٠٠، ٤ عند ٦٠٠ … (كل مستوى يحتاج ١٠٠ أكثر من اللي قبله)
 const levelOf = xp => Math.max(1, Math.floor((1 + Math.sqrt(1 + 8 * Math.max(0, xp || 0) / 100)) / 2));
 const xpAt = l => 50 * l * (l - 1);
-const card = (u, base) => ({ id: u.id, username: u.uname, display: u.display, avatar: avatarOf(u, base), lvl: levelOf(u.xp) });
+const card = (u, base) => ({ id: u.id, username: u.uname, display: u.display, avatar: avatarOf(u, base), lvl: levelOf(u.xp), ...(u.cos_frame ? { frame: u.cos_frame } : {}), ...(u.cos_title ? { title: u.cos_title } : {}), ...(u.cos_bg ? { bg: u.cos_bg } : {}) });
 // الرتب: iBrahim (أعلى رتبة = اليوزرات في ADMIN_USERS) ثم Admin (يعطيها iBrahim من لوحة الإدارة)
 const isOwner = u => !!(u && u.uname && ADMINS.includes(u.uname));
 const isAdmin = u => isOwner(u) || !!(u && u.staff === 'admin');
@@ -326,6 +328,18 @@ const ACH = [
   ['fr5', '🤝', 'اجتماعي', 'صير عندك ٥ أصدقاء', s => s.friends >= 5],
   ['ref1', '🎁', 'جبت صديق', 'صديق يسجّل بكود دعوتك', s => s.refs >= 1],
   ['ref5', '📣', 'السفير', '٥ أصدقاء يسجلون بكود دعوتك', s => s.refs >= 5],
+  // إنجازات التحديث 8.1
+  ['lt5', '🔠', 'أسرع ستوب', 'افز ٥ مرات في حروف', s => s.w('letters') >= 5],
+  ['wf10', '🫵', 'مين فينا؟', 'العب «مين فينا؟» ١٠ مرات', s => s.p('whof') >= 10],
+  ['ph10', '📞', 'خط مشغول', 'العب «تلفون خربان» ١٠ مرات', s => s.p('phone') >= 10],
+  ['dw10', '🔔', 'صاحب الجرس', 'العب «سين جيم» ١٠ مرات', s => s.p('diwan') >= 10],
+  ['all12', '🧭', 'خبير المنصة', 'العب ١٢ لعبة مختلفة', s => s.kinds >= 12],
+  ['big5', '🏟️', 'ملك التجمعات', 'العب ٥ مرات في غرف فيها ١٠ لاعبين أو أكثر', s => s.big >= 5],
+  ['night10', '🦉', 'بومة الليل', 'العب ١٠ مرات بعد ١٢ الليل', s => s.night >= 10],
+  ['p500', '🚀', 'خارج السيطرة', 'العب ٥٠٠ لعبة', s => s.total >= 500],
+  ['w100', '🏅', 'المئوية', 'افز ١٠٠ مرة', s => s.wins >= 100],
+  ['l20', '🌠', 'المستوى ٢٠', 'وصّل المستوى ٢٠', s => s.level >= 20],
+  ['fr20', '👨‍👩‍👧‍👦', 'كبير الشلة', 'صير عندك ٢٠ صديق', s => s.friends >= 20],
 ];
 async function statsOf(u) {
   const [rows, big, night, fr, refs] = await Promise.all([
@@ -336,7 +350,7 @@ async function statsOf(u) {
     one('select count(*)::int n from ag_users where ref_by=$1 and ref_done', [u.id]),
   ]);
   const by = {}; let total = 0, wins = 0; for (const r of rows) { by[r.game] = { p: r.p, w: r.w }; total += r.p; wins += r.w; }
-  return { by, total, wins, kinds: rows.length, big: big.n, night: night.n, friends: fr.n, refs: refs.n, level: levelOf(u.xp), w: g => (by[g] || {}).w || 0 };
+  return { by, total, wins, kinds: rows.length, big: big.n, night: night.n, friends: fr.n, refs: refs.n, level: levelOf(u.xp), w: g => (by[g] || {}).w || 0, p: g => (by[g] || {}).p || 0 };
 }
 async function checkAch(u) {
   const st = await statsOf(u), have = new Set((await q('select key from ag_ach where uid=$1', [u.id])).map(r => r.key)), got = [];
@@ -446,6 +460,7 @@ async function admin(req, res, url, me, base) {
     if (limited('bc:' + me.id, 3, 3600e3)) return fail(res, 429, 'أرسلت إعلانات كثير، جرب بعد ساعة');
     const ids = (await q('select id from ag_users where setup and not banned')).map(r => r.id);
     for (const id of ids) await notify(id, 'news', '📢 ' + t, b, null);
+    try { await F18.newAnn(t, b, me.uname); } catch (e) {}
     log('ACCOUNT_LOGS', 'إعلان من الإدارة', { 'الأدمن': me.uname, 'العنوان': t });
     return send(res, 200, { ok: true, n: ids.length });
   }
@@ -526,6 +541,7 @@ async function handle(req, res) {
     if (p.startsWith('/api/discord/')) return discord(req, res, url, base, ip);
     if (await F16.handle(req, res, url, p, M, { send, fail, body, limited, authed, isAdmin, ip, base })) return true;
     if (await F17.handle(req, res, url, p, M, { send, fail, body, limited, authed, isAdmin, ip, base })) return true;
+    if (await F18.handle(req, res, url, p, M, { send, fail, body, limited, authed, isAdmin, ip, base })) return true;
 
     const me = await authed(req);
     if (!me) return fail(res, 401, 'سجّل دخول من جديد');
@@ -729,7 +745,7 @@ async function handle(req, res) {
       const out = { friends: [], incoming: [], outgoing: [], blocked: [] };
       for (const r of rows) {
         const c = card(r, base);
-        if (r.kind === 'friend') out.friends.push({ ...c, online: showOnline(r, 'friend') });
+        if (r.kind === 'friend') { const on = showOnline(r, 'friend'); out.friends.push({ ...c, online: on, ...(on && RT.whereIs ? { where: RT.whereIs(r.id) } : {}) }); }
         else if (r.kind === 'in') out.incoming.push(c); else if (r.kind === 'out') out.outgoing.push(c); else if (r.kind === 'block') out.blocked.push(c);
       }
       out.friends.sort((a, b) => (b.online - a.online) || a.display.localeCompare(b.display, 'ar'));
@@ -912,4 +928,5 @@ async function wsUser(tok) { if (!(await getReady())) return null; const u = awa
 
 F16.setHelpers({ q, one, card, levelOf, xpAt, addXp, notify, log, saveReport, byId, cleanText });
 F17.setHelpers({ stats: () => RT.stats() });
+F18.setHelpers({ achName: k => { const a = ACH.find(x => x[0] === k); return a ? a[1] + ' ' + a[2] : ''; }, byId, notify, log, levelOf, cleanText, addXp: async (id, n) => { const u = await byId(id); if (u) await addXp(u, n); }, achOf: async u => (await q('select key from ag_ach where uid=$1 order by at desc', [u.id])).map(r => { const a = ACH.find(x => x[0] === r.key); return a ? { k: a[0], ic: a[1], t: a[2] } : { k: r.key }; }) });
 module.exports = { handle, setRealtime, keepAlive, wsUser, onlineChanged, saveReport, GAMES };
