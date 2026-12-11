@@ -20,7 +20,7 @@ const TOKEN_DAYS = 60, MSG_MAX = 500, MSG_KEEP_DAYS = 90;
 const PRICE = Number(process.env.PREMIUM_PRICE || 19), PAY_DEMO = process.env.PAY_DEMO === '1';
 const fsP = require('fs'), pathP = require('path');
 // نسخة التيست (يتغيّر تلقائياً لـ false وقت بناء النسخة الأصلية): التحقق بخطوتين للتجربة بس
-const TEST_BUILD = true;
+const TEST_BUILD = false;
 const ADMINS = (process.env.ADMIN_USERS || '').split(',').map(s => s.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
 let webpush = null; try { webpush = require('web-push'); } catch {}
 const premCache = {};
